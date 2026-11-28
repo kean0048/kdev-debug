@@ -26,7 +26,7 @@ jobs:
           DB: ${{ runner.temp }}/known-issues.db
         run: |
           dmesg-agent learn --auto --db "$DB" \
-            --auto-max-mb 512 --limit 800 \
+            --auto-max-mb 512 --limit 800 --refresh-days 7 \
             || echo "warn: auto ingest had failures"
       - name: Summarize
         env:

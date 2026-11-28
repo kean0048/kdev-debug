@@ -248,7 +248,8 @@ dmesg-agent learn --extract              # + LLM root cause / fix pointers
 dmesg-agent learn --list                 # show catalog ids and queries
 dmesg-agent learn --only iwlwifi         # prefix/substring id match, repeatable
                   [--extract] [--max-mb 512] [--max-queries N]
-                  [--since-year 2018] [--limit N] [--loop] [--interval SEC]
+                  [--since-year 2018] [--refresh | --refresh-days 30]
+                  [--limit N] [--loop] [--interval SEC]
 
 # explicit sources (instead of / in addition to the catalog)
 dmesg-agent learn --mbox lore.mbox [--source lore] [--since 2024-01-01]
@@ -585,15 +586,16 @@ built-in catalog (`dmesg_agent/ingest_catalog.py`) instead of requiring
 per-topic commands: one targeted lore query per common fault
 class/subsystem plus kernel.org Bugzilla queries, under a global download
 budget (`--max-mb`, alias `--auto-max-mb`). Lore queries are split into
-per-year windows (`--since-year`, default 2018, newest first), so broad topics
-are covered without exceeding a single-download cap. A persistent worklist
-cursor resumes at the next entry/year when the budget runs out, so
-budget-limited (and scheduled) runs make progress instead of re-scanning the
-front of the catalog. Bugzilla issues keep the bug id + URL as their fix
-pointer; only the reporter's first comment is read (transiently, never
-stored). When `--max-extract` is capped, extraction goes to explicit
-`Fixes:`/commit mail first, then fixed tracker bugs and patches, then other
-reports.
+per-year windows (`--since-year`, default 2018, newest first); a year larger
+than a 12 MB probe is split into month windows instead of failing, and quoted
+log phrases keep unrelated mail out. Every completed `entry:year` / tracker
+item is timestamped and skipped until `--refresh-days` (default 30;
+`--refresh` forces a re-check), so reruns and budget-limited/scheduled runs
+never re-download finished items; new catalog entries and years are picked up
+automatically. Bugzilla issues keep the bug id + URL as their fix pointer;
+only the reporter's first comment is read (transiently, never stored). When
+`--max-extract` is capped, extraction goes to explicit `Fixes:`/commit mail
+first, then fixed tracker bugs and patches, then other reports.
 Repeated or `--loop` runs dedupe by source id/fingerprint, so coverage and
 compact fix pointers accumulate.
 

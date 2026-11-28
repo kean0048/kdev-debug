@@ -78,6 +78,7 @@ dmesg-agent learn --list                # show ids/queries
 dmesg-agent learn --only iwlwifi        # prefix/substring id match, repeatable
 dmesg-agent learn --extract --max-extract 200
 dmesg-agent learn --loop --interval 86400
+dmesg-agent learn --refresh            # re-check recently completed items now
 ```
 
 - `--max-mb` (alias `--auto-max-mb`) caps the total lore download per pass
@@ -88,15 +89,21 @@ dmesg-agent learn --loop --interval 86400
 - Lore's mbox endpoint ignores pagination offsets, so each catalog query is
   split into calendar-year windows (`d:YYYY0101..YYYY1231`) scanned newest
   first, with `--since-year` (alias `--auto-since-year`, default 2018) as the
-  floor. A window with no matching mail is skipped, not treated as an error.
+  floor. A window with no matching mail is skipped. A year window is first
+  tried with a 12 MB probe; if it is larger, the year is split into 12 month
+  windows instead of failing and being retried whole. Queries use quoted log
+  phrases (`nvme "reset controller"`, `"Out of memory: Killed process"`) so
+  unrelated mail is not pulled in.
 - Bugzilla issues keep the bug id + URL as their fix pointer; only the
   reporter's first comment is read transiently for classification/extraction
   and is never stored. Lore patches carry `Fixes:`/commit trailers instead.
   Launchpad/GitLab remain explicit `--tracker-query` sources.
-- A persistent worklist cursor (`ingest_cursor` source `auto`) records the
-  next (entry, year) item. When the MB budget stops a pass, the next run
-  resumes there; a completed cycle resets to 0 so new mail is picked up.
-  `--only` runs a targeted subset without touching the global cursor.
+- Completed work items are recorded per `entry:year` / `entry:tracker` with a
+  timestamp (`ingest_cursor` source `auto_done`). A rerun skips items
+  completed within `--refresh-days` (default 30); `--refresh` forces a
+  re-check. New catalog entries and new years are pending automatically, and
+  catalog changes cannot restart already-finished items. A budget-limited
+  pass simply leaves the remaining items pending.
 - The extraction budget is spent on fix-bearing records first: mail with an
   explicit `Fixes:`/commit pointer, then fixed tracker bugs and patches, then
   other tracker reports, then chatter — so a capped run yields fix pointers

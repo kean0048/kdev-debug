@@ -79,8 +79,45 @@ def test_auto_worklist_resumes_after_budget(monkeypatch, tmp_path):
     # the tracker item instead of re-downloading the same lore year.
     assert learn_mod.learn(argv) == 0
     assert [call[0] for call in calls] == ["bugzilla"]
+    # Both items are now complete: an immediate rerun does no network at all.
+    calls.clear()
+    assert learn_mod.learn(argv) == 0
+    assert calls == []
+    # --refresh forces a re-check.
+    assert learn_mod.learn(argv + ["--refresh"]) == 0
+    assert calls and calls[0][0] == "lore"
     store = KnownIssueStore(db)
     assert store.count() == 2
+
+
+def test_auto_splits_oversized_year_by_month(monkeypatch, tmp_path):
+    from dmesg_agent.plugins import learn as learn_mod
+    calls = []
+    src = tmp_path / "small.mbox"
+
+    def fake_lore(query, full_threads=False, max_mb=128, progress=None):
+        calls.append(query)
+        if query.endswith(f"d:{datetime.now().year}0101..{datetime.now().year}1231"):
+            raise ValueError("lore search mbox exceeds 12 MB — narrow the query")
+        src.write_text(_MBOX)
+        return str(src)
+
+    monkeypatch.setattr(learn_mod, "fetch_lore_search", fake_lore)
+    monkeypatch.setattr(learn_mod, "fetch_bugzilla",
+                        lambda base, query, limit=8, progress=None: [])
+    year = datetime.now().year
+    db = tmp_path / "ki.db"
+    code = learn_mod.learn(["--max-queries", "1", "--since-year", str(year),
+                            "--max-mb", "64", "--db", str(db)])
+    assert code == 0
+    assert any(f"d:{year}0101..{year}0131" in query for query in calls)
+    assert KnownIssueStore(db).count() == 1
+
+
+def test_parser_accepts_refresh_flags():
+    args = build_parser().parse_args(["--refresh", "--refresh-days", "7"])
+    assert args.refresh is True
+    assert args.refresh_days == 7
 
 
 def test_parser_accepts_auto_flags():

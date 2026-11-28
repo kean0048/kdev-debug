@@ -9,9 +9,9 @@ ingestion is idempotent (seen-ids + the store's (source, source_id) unique key);
 from __future__ import annotations
 
 import argparse
+import calendar
 import email
 import gzip
-import hashlib
 import json
 import mailbox
 import os
@@ -24,7 +24,7 @@ from email.header import decode_header, make_header
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import __version__
@@ -42,6 +42,7 @@ from . import register
 
 LORE_UA = f"dmesg-agent/{__version__} (+Kean Ren <renhai2.k@gmail.com>)"
 LORE_SEARCH_URL = "https://lore.kernel.org/all/?{query}&x=m"
+_AUTO_PROBE_MB = 12  # first year-window attempt; split by month if exceeded
 
 
 def _lore_request(query: str, full_threads: bool = False):
@@ -264,6 +265,11 @@ def build_parser() -> argparse.ArgumentParser:
                         "year, newest first (default 2018)")
     p.add_argument("--list", action="store_true",
                    help="list the built-in catalog entries and exit")
+    p.add_argument("--refresh", action="store_true",
+                   help="re-check work items even if recently completed")
+    p.add_argument("--refresh-days", type=int, default=30, metavar="N",
+                   help="re-check completed work items older than N days "
+                        "(default 30; --refresh forces 0)")
     p.add_argument("--max-download-mb", type=int, default=128,
                    help="cap for one lore search mbox (default 128 MB)")
     p.add_argument("--source", default="lore", help="source label (default: lore)")
@@ -509,59 +515,71 @@ def learn(argv: list[str]) -> int:
                           file=sys.stderr)
                     failed = True
                 years = list(_auto_years(args))
-                items: list[tuple[str, dict, int | None]] = []
+                items: list[tuple[str, dict, int | None, str]] = []
                 for entry in entries:
                     for year in years:
-                        items.append(("lore", entry, year))
+                        items.append(("lore", entry, year,
+                                      f"{entry['id']}:{year}"))
                     if entry.get("bugzilla") or entry.get("fedora") \
                             or entry.get("launchpad"):
-                        items.append(("tracker", entry, None))
-                use_cursor = not args.auto_only and bool(items)
-                pos = 0
-                sig = ""
-                if use_cursor:
-                    spec = [[entry["id"], bool(entry.get("bugzilla")),
-                             bool(entry.get("fedora")),
-                             bool(entry.get("launchpad"))]
-                            for entry in entries]
-                    sig = hashlib.sha1(
-                        json.dumps([spec, years]).encode()).hexdigest()[:12]
+                        items.append(("tracker", entry, None,
+                                      f"{entry['id']}:tracker"))
+                try:
+                    done = json.loads(store.get_watermark("auto_done") or "{}")
+                except ValueError:
+                    done = {}
+                if not isinstance(done, dict):
+                    done = {}
+                refresh_days = 0 if args.refresh else max(0, args.refresh_days)
+                now = datetime.now(timezone.utc)
+
+                def _fresh(key: str) -> bool:
+                    if refresh_days <= 0:
+                        return False
+                    stamp = done.get(key)
+                    if not stamp:
+                        return False
                     try:
-                        saved = json.loads(store.get_watermark("auto") or "{}")
-                    except ValueError:
-                        saved = {}
-                    if saved.get("sig") == sig:
-                        pos = int(saved.get("pos", 0)) % len(items)
-                start_pos = pos
+                        age = (now - datetime.fromisoformat(stamp)).total_seconds()
+                    except (TypeError, ValueError):
+                        return False
+                    return age < refresh_days * 86400
+
+                pending = [item for item in items if not _fresh(item[3])]
+                if items:
+                    print(f"auto: {len(entries)} catalog entr(ies), "
+                          f"{len(items)} work item(s); "
+                          f"{len(items) - len(pending)} fresh, "
+                          f"{len(pending)} to process; budget "
+                          f"{args.auto_max_mb or '∞'} MB, refresh "
+                          f"{refresh_days} day(s)", file=sys.stderr, flush=True)
+                if items and not pending:
+                    print("auto: catalog is up to date; use --refresh to "
+                          "re-check now (or wait for the refresh window)",
+                          file=sys.stderr)
                 budget = args.auto_max_mb * 1024 * 1024 if args.auto_max_mb else None
                 used = 0
                 auto_new = 0
                 auto_items = 0
                 auto_errors = 0
-                if items:
-                    print(f"auto: {len(entries)} catalog entr(ies), "
-                          f"{len(items)} work item(s), budget "
-                          f"{args.auto_max_mb or '∞'} MB; starting at "
-                          f"{pos + 1}/{len(items)}", file=sys.stderr, flush=True)
-                while pos < len(items):
+                for idx, (kind, entry, year, key) in enumerate(pending, 1):
                     if budget is not None and used >= budget:
                         print(f"  auto: {args.auto_max_mb} MB budget spent; "
-                              f"will resume at item {pos + 1}/{len(items)}",
-                              file=sys.stderr)
+                              f"{len(pending) - idx + 1} item(s) remain for the "
+                              f"next run", file=sys.stderr)
                         break
-                    kind, entry, year = items[pos]
-                    label = f"{entry['id']} {year}" if kind == "lore" else entry["id"]
-                    print(f"[auto {pos + 1}/{len(items)}] {kind} {label}",
+                    label = (f"{entry['id']} {year}" if kind == "lore"
+                             else entry["id"])
+                    print(f"[auto {idx}/{len(pending)}] {kind} {label}",
                           file=sys.stderr, flush=True)
+                    item_done = False
                     try:
                         if kind == "lore":
                             default_cap = int(entry.get("max_mb", 32))
-                            cap_mb = default_cap
+                            probe_cap = min(default_cap, _AUTO_PROBE_MB)
                             if budget is not None:
-                                cap_mb = min(default_cap, max(
+                                probe_cap = min(probe_cap, max(
                                     1, int((budget - used) // (1024 * 1024))))
-                            query = (f"{entry['lore']} "
-                                     f"d:{year}0101..{year}1231")
                             last_mb = [0]
 
                             def _auto_progress(downloaded: int,
@@ -572,22 +590,86 @@ def learn(argv: list[str]) -> int:
                                     print(f"  downloaded {mb} MB…",
                                           file=sys.stderr, flush=True)
 
+                            year_query = (f"{entry['lore']} "
+                                          f"d:{year}0101..{year}1231")
                             print(f"  lore {year}: {entry['lore']!r} "
-                                  f"(≤ {cap_mb} MB)", file=sys.stderr,
+                                  f"(probe ≤ {probe_cap} MB)", file=sys.stderr,
                                   flush=True)
                             try:
                                 tmp = fetch_lore_search(
-                                    query, full_threads=args.full_threads,
-                                    max_mb=cap_mb, progress=_auto_progress)
+                                    year_query, full_threads=args.full_threads,
+                                    max_mb=probe_cap, progress=_auto_progress)
                             except ValueError as e:
                                 message = str(e)
-                                if "HTTP 404" not in message \
-                                        and "empty response" not in message:
+                                if "HTTP 404" in message or "empty response" in message:
+                                    item_done = True
+                                elif "exceeds" in message:
+                                    used += probe_cap * 1024 * 1024
+                                    print(f"  year window exceeds {probe_cap} MB; "
+                                          f"splitting {year} by month",
+                                          file=sys.stderr, flush=True)
+                                    item_done = True
+                                    for month in range(1, 13):
+                                        if budget is not None and used >= budget:
+                                            item_done = False
+                                            break
+                                        cap_mb = default_cap
+                                        if budget is not None:
+                                            cap_mb = min(default_cap, max(
+                                                1, int((budget - used) // (1024 * 1024))))
+                                        last_day = calendar.monthrange(year, month)[1]
+                                        mquery = (f"{entry['lore']} "
+                                                  f"d:{year}{month:02d}01.."
+                                                  f"{year}{month:02d}{last_day:02d}")
+                                        last_mb[0] = 0
+                                        print(f"  lore {year}-{month:02d}: "
+                                              f"(≤ {cap_mb} MB)", file=sys.stderr,
+                                              flush=True)
+                                        try:
+                                            mtmp = fetch_lore_search(
+                                                mquery,
+                                                full_threads=args.full_threads,
+                                                max_mb=cap_mb,
+                                                progress=_auto_progress)
+                                        except ValueError as me:
+                                            mm = str(me)
+                                            if "HTTP 404" in mm or "empty response" in mm:
+                                                continue
+                                            print(f"warning: auto "
+                                                  f"{entry['id']} {year}-"
+                                                  f"{month:02d}: {me}",
+                                                  file=sys.stderr)
+                                            auto_errors += 1
+                                            if "exceeds" in mm:
+                                                used += cap_mb * 1024 * 1024
+                                            continue
+                                        try:
+                                            size = Path(mtmp).stat().st_size
+                                        except OSError:
+                                            size = 0
+                                        used += size
+                                        print(f"  fetched "
+                                              f"{size / (1024 * 1024):.1f} MB, "
+                                              f"parsing…", file=sys.stderr,
+                                              flush=True)
+                                        try:
+                                            issues = iter_mbox(
+                                                mtmp, source=args.source)
+                                        except ValueError as me:
+                                            print(f"warning: auto "
+                                                  f"{entry['id']} {year}-"
+                                                  f"{month:02d}: {me}",
+                                                  file=sys.stderr)
+                                            auto_errors += 1
+                                        else:
+                                            auto_new += accumulate(issues)["new"]
+                                        finally:
+                                            Path(mtmp).unlink(missing_ok=True)
+                                else:
                                     print(f"warning: auto {entry['id']} {year}: "
                                           f"{e}", file=sys.stderr)
                                     auto_errors += 1
-                                    if budget is not None and "exceeds" in message:
-                                        used += cap_mb * 1024 * 1024
+                                    item_done = True
                             else:
                                 try:
                                     size = Path(tmp).stat().st_size
@@ -606,6 +688,7 @@ def learn(argv: list[str]) -> int:
                                     auto_new += accumulate(issues)["new"]
                                 finally:
                                     Path(tmp).unlink(missing_ok=True)
+                                item_done = True
                         else:
                             if entry.get("bugzilla"):
                                 base = entry.get("tracker_base",
@@ -653,21 +736,20 @@ def learn(argv: list[str]) -> int:
                                     auto_errors += 1
                                 else:
                                     auto_new += accumulate(issues)["new"]
+                            item_done = True
                     finally:
-                        pos += 1
                         auto_items += 1
-                        if use_cursor:
+                        if item_done:
+                            done[key] = now.isoformat()
                             store.set_watermark(
-                                "auto", json.dumps({"sig": sig, "pos": pos}))
-                if use_cursor and pos >= len(items):
-                    store.set_watermark("auto", json.dumps({"sig": sig, "pos": 0}))
-                    print("auto: cycle complete; the next run starts a fresh "
-                          "cycle to pick up new mail", file=sys.stderr)
-                if items:
-                    print(f"auto: {auto_items} work item(s) processed "
-                          f"({start_pos + 1}-{pos}/{len(items)}), "
+                                "auto_done", json.dumps(done, sort_keys=True))
+                    if not item_done:
+                        break
+                if pending:
+                    print(f"auto: {auto_items} work item(s) attempted, "
                           f"{used / (1024 * 1024):.1f} MB, +{auto_new} new "
-                          f"issue(s), {auto_errors} source error(s)",
+                          f"issue(s), {auto_errors} source error(s); "
+                          f"{len(pending) - auto_items} item(s) pending",
                           file=sys.stderr, flush=True)
             paths = list(args.mbox)
             temps: list[str] = []
