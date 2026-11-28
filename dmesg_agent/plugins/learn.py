@@ -351,15 +351,25 @@ def _maybe_extract(store, issue: dict, client, args, state: dict) -> None:
 
 _FIXES_RE = re.compile(r"(?m)^\s*Fixes:\s*\S+", re.I)
 _COMMIT_RE = re.compile(r"\bcommit [0-9a-f]{7,40}\b", re.I)
+_FIXED_BUG_RE = re.compile(r"(?im)^\s*Status:[^\n]*\bFIXED\b")
 
 
 def _extract_priority(issue: dict) -> int:
-    """Fix-bearing mail is extracted first when --max-extract is limited."""
+    """Fix-bearing mail is extracted first when --max-extract is limited.
+
+    3 = explicit Fixes:/commit pointer; 2 = fixed tracker bug or a patch;
+    1 = other tracker report (at least a bug id/URL to look at); 0 = chatter.
+    """
     title = str(issue.get("title") or "")
     text = f"{title}\n{issue.get('body') or ''}"
     if _FIXES_RE.search(text) or _COMMIT_RE.search(text):
+        return 3
+    if _FIXED_BUG_RE.search(text):
         return 2
     if title.lower().lstrip().startswith(("[patch", "re: [patch")):
+        return 2
+    if issue.get("source", "").startswith(("bugzilla:", "gitlab:")) \
+            or issue.get("source") == "launchpad":
         return 1
     return 0
 

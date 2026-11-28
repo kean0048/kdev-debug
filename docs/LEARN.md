@@ -97,9 +97,10 @@ dmesg-agent learn --loop --interval 86400
   next (entry, year) item. When the MB budget stops a pass, the next run
   resumes there; a completed cycle resets to 0 so new mail is picked up.
   `--only` runs a targeted subset without touching the global cursor.
-- The extraction budget is spent on fix-bearing mail first: patches with
-  `Fixes:`/commit ids, then patches, then everything else — so a capped run
-  yields fix pointers rather than chatter.
+- The extraction budget is spent on fix-bearing records first: mail with an
+  explicit `Fixes:`/commit pointer, then fixed tracker bugs and patches, then
+  other tracker reports, then chatter — so a capped run yields fix pointers
+  rather than noise. Precedence is evaluated per source batch.
 - Extraction stays inline and capped per run (`--max-extract`); repeated or
   `--loop` runs re-see pending records and fill gaps, while source-id and
   fingerprint dedup prevent duplicates. Fix records therefore accumulate over

@@ -591,7 +591,9 @@ cursor resumes at the next entry/year when the budget runs out, so
 budget-limited (and scheduled) runs make progress instead of re-scanning the
 front of the catalog. Bugzilla issues keep the bug id + URL as their fix
 pointer; only the reporter's first comment is read (transiently, never
-stored). Fix-bearing mail is extracted first when `--max-extract` is capped.
+stored). When `--max-extract` is capped, extraction goes to explicit
+`Fixes:`/commit mail first, then fixed tracker bugs and patches, then other
+reports.
 Repeated or `--loop` runs dedupe by source id/fingerprint, so coverage and
 compact fix pointers accumulate.
 

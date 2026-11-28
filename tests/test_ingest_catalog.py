@@ -35,9 +35,15 @@ def test_fix_bearing_mail_extracts_first():
     fix = {"title": "nvme: fix timeout", "body": "Fixes: abc1234",
            "source": "lore"}
     patch = {"title": "[PATCH] nvme: cleanup", "body": "", "source": "lore"}
+    fixed_bug = {"title": "nvme timeout", "source": "bugzilla:test",
+                 "body": "Status: RESOLVED FIXED\nreporter text"}
+    open_bug = {"title": "nvme timeout", "source": "bugzilla:test",
+                "body": "Status: NEW\nreporter text"}
     chat = {"title": "Re: discussion", "body": "", "source": "lore"}
-    assert _extract_priority(fix) > _extract_priority(patch)
-    assert _extract_priority(patch) > _extract_priority(chat)
+    assert _extract_priority(fix) > _extract_priority(fixed_bug)
+    assert _extract_priority(fixed_bug) == _extract_priority(patch)
+    assert _extract_priority(patch) > _extract_priority(open_bug)
+    assert _extract_priority(open_bug) > _extract_priority(chat)
 
 
 def test_auto_worklist_resumes_after_budget(monkeypatch, tmp_path):
