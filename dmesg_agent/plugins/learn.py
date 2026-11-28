@@ -38,6 +38,7 @@ from ..knownissues import (KnownIssueStore, classify_text, is_noise_issue,
                            series_key as series_key_for)
 from ..llm import Client, LLMError
 from ..providers import provider_choices
+from ..redhat_docs import RHEL_VERSIONS, RedHatDocsError, load_rhel_docs
 from ..trackers import fetch_bugzilla, fetch_gitlab, fetch_launchpad
 from . import register
 
@@ -271,6 +272,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--refresh-days", type=int, default=30, metavar="N",
                    help="re-check completed work items older than N days "
                         "(default 30; --refresh forces 0)")
+    p.add_argument("--redhat", metavar="VERSION", action="append", default=[],
+                   help="ingest RHEL known/fixed issues for MAJOR.MINOR, "
+                        "e.g. 10.3 (repeatable)")
+    p.add_argument("--redhat-all", action="store_true",
+                   help=f"ingest all supported RHEL versions "
+                        f"({', '.join(RHEL_VERSIONS)})")
+    p.add_argument("--redhat-html", metavar="DIR",
+                   help="parse browser-saved RHEL pages from DIR "
+                        "(VERSION-known.html / VERSION-fixed.html)")
     p.add_argument("--max-download-mb", type=int, default=128,
                    help="cap for one lore search mbox (default 128 MB)")
     p.add_argument("--source", default="lore", help="source label (default: lore)")
@@ -509,7 +519,8 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             continue
         seen.add(issue["source_id"])
         cls = classify_text(issue["title"], issue["body"])
-        if is_noise_issue(issue["title"], issue["body"], cls):
+        if not issue.get("keep") and is_noise_issue(
+                issue["title"], issue["body"], cls):
             filtered += 1
             if args.verbose:
                 print(f"  skip noise: {issue['title'][:70]}")
@@ -520,13 +531,28 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
         if issue["source"].startswith(("bugzilla:", "gitlab:")) \
                 or issue["source"] == "launchpad":
             fix["bug"] = str(issue["source_id"])
-        status = ("fixed" if _FIXED_BUG_RE.search(issue.get("body") or "")
-                  else "unknown")
+        status = issue.get("status") or (
+            "fixed" if _FIXED_BUG_RE.search(issue.get("body") or "")
+            else "unknown")
+        series_key = ("" if issue.get("keep")
+                      else series_key_for(issue["title"]))
         created = store.upsert(
             source=issue["source"], source_id=issue["source_id"], url=issue["url"],
             title=issue["title"], classification=cls,
-            fix=fix, series_key=series_key_for(issue["title"]),
-            source_date=issue.get("date", ""), status=status)
+            fix=fix, series_key=series_key,
+            source_date=issue.get("date", ""), status=status,
+            version_tag=issue.get("version_tag", ""))
+        # RHEL doc issues arrive already distilled (title + bounded summary +
+        # anchor URL); cache that directly instead of paying the extractor.
+        if issue.get("distilled"):
+            row = store.get_by_source_id(issue["source"], issue["source_id"])
+            if row is not None and not row.get("extracted"):
+                store.set_extraction(
+                    row["id"], symptom=issue.get("symptom", ""),
+                    root_cause=issue.get("root_cause", ""),
+                    fix=issue.get("fix") or {}, log_snippets=[],
+                    confidence=float(issue.get("confidence", 0.5)),
+                    model="redhat-docs")
         new += 1 if created else 0
         dedup += 0 if created else 1
         if pending_extractions is not None and client is not None:
@@ -552,10 +578,15 @@ def learn(argv: list[str]) -> int:
             print(f"{entry['id']:<22} {entry['subsystem']:<10} {query}{extra}")
         return 0
     trackers_requested = bool(args.bugzilla or args.launchpad or args.gitlab)
+    redhat_requested = bool(args.redhat or args.redhat_all)
+    if args.redhat_html and not redhat_requested:
+        print("error: --redhat-html requires --redhat VERSION or --redhat-all",
+              file=sys.stderr)
+        return 2
     if args.auto_only:
         args.auto = True  # --only is an auto request
     if not args.auto and not args.mbox and not args.lore_search \
-            and not trackers_requested:
+            and not trackers_requested and not redhat_requested:
         args.auto = True  # the catalog is the default action
     if trackers_requested and not args.tracker_query:
         print("error: --tracker-query is required with "
@@ -624,6 +655,26 @@ def learn(argv: list[str]) -> int:
                       f"({time.monotonic() - started:.1f}s)",
                       file=sys.stderr, flush=True)
                 accumulate(issues)
+            redhat_versions = list(args.redhat)
+            if args.redhat_all:
+                redhat_versions += list(RHEL_VERSIONS)
+            for version in dict.fromkeys(redhat_versions):
+                for kind in ("known", "fixed"):
+                    print(f"RHEL docs: {version} {kind} issues"
+                          f"{' (saved HTML)' if args.redhat_html else ''}…",
+                          file=sys.stderr, flush=True)
+                    try:
+                        issues = load_rhel_docs(version, kind,
+                                                html_dir=args.redhat_html)
+                    except RedHatDocsError as e:
+                        print(f"error: RHEL {version} {kind}: {e}",
+                              file=sys.stderr)
+                        failed = True
+                        continue
+                    if args.verbose:
+                        print(f"  {len(issues)} issue(s) parsed",
+                              file=sys.stderr, flush=True)
+                    accumulate(issues)
             if args.auto:
                 only = None
                 if args.auto_only:

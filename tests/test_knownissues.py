@@ -472,6 +472,22 @@ def test_search_weights_are_configurable(tmp_path):
     assert [hit["id"] for hit in hits] == [1, 2]
 
 
+def test_search_version_filter_never_mixes_versions(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    c = classify_text("nvme timeout", "[1.0] nvme nvme0: I/O 12 timeout")
+    for version in ("RHEL 10.2", "RHEL 10.3"):
+        store.upsert(source="redhat-docs", source_id=f"doc-{version}",
+                     url="https://docs.redhat.com/x", title=f"nvme timeout {version}",
+                     classification=c, version_tag=version, status="known")
+    hits = store.search(fingerprint=c.fingerprint, fault_classes=c.fault_classes,
+                        subsystems=c.subsystems, tokens=c.tokens,
+                        version_filter="RHEL 10.3")
+    assert [hit["version_tag"] for hit in hits] == ["RHEL 10.3"]
+    # No detected product version: version-tagged docs must not be injected.
+    assert store.search(fingerprint=c.fingerprint, fault_classes=c.fault_classes,
+                        subsystems=c.subsystems, tokens=c.tokens) == []
+
+
 def test_search_ignores_generic_fault_classes(tmp_path):
     store = KnownIssueStore(tmp_path / "ki.db")
     c = classify_text("i8042 keylock",

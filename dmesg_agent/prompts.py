@@ -167,8 +167,9 @@ def render_known_issues(matches: list[dict], max_chars: int = 4_000) -> str:
     parts: list[str] = []
     for m in matches:
         title = " ".join(str(m.get("title", "")).split())[:140]
+        version = f" [{m['version_tag']}]" if m.get("version_tag") else ""
         parts.append(f"- #{m.get('id')} [{m.get('subsystem') or '?'}/"
-                     f"{m.get('fault_class') or '?'}] {title} "
+                     f"{m.get('fault_class') or '?'}]{version} {title} "
                      f"(match: {m.get('match', '')})")
         if not m.get("extracted"):
             parts.append("  (report only: no extracted cause/fix)")

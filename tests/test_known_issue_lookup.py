@@ -131,6 +131,25 @@ def test_unextracted_record_is_still_recalled_as_a_lead(tmp_path):
     assert "report only" in ctx.known_issues_text
 
 
+def test_version_tagged_docs_are_filtered_to_the_reported_version(tmp_path):
+    from dmesg_agent.plugins.context_known_issues import known_issues
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    c = classify_text("nvme timeout", LOG)
+    for version in ("RHEL 10.2", "RHEL 10.3"):
+        store.upsert(source="redhat-docs", source_id=f"doc-{version}",
+                     url="https://docs.redhat.com/x",
+                     title=f"nvme timeout on {version}", classification=c,
+                     version_tag=version, status="known")
+    store.close()
+    ctx = _ctx(db, issue_text="Reporter is on RHEL 10.3; nvme resets",
+               bundle=SimpleNamespace(distro="Red Hat Enterprise Linux 10.2"))
+    known_issues(ctx)
+    assert len(ctx.known_issues) == 1
+    assert ctx.known_issues[0]["version_tag"] == "RHEL 10.3"
+    assert "RHEL 10.3" in ctx.known_issues_text
+
+
 def test_lazy_extraction_distills_unextracted_match(tmp_path, monkeypatch):
     from dmesg_agent.plugins import context_known_issues as mod
     db = tmp_path / "ki.db"

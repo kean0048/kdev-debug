@@ -246,33 +246,39 @@ Flags: `--known-issues-db PATH` (or `DMESG_AGENT_KNOWN_ISSUES_DB`),
 `--no-known-issues`, and `--no-lazy-extract`. With no store present the plugin
 is a no-op, so a fresh install behaves exactly as before.
 
-Scoring, top-N and lazy extraction live in the config file (edit and rerun;
-no code change needed):
+Scoring, top-N and lazy extraction default to the versioned project file
+`dmesg_agent/known_issue_defaults.json` (shipped in the wheel); a
+`known_issues` section in `~/.config/dmesg-agent/config.json` is optional and
+overrides any subset (`top_matches`, `lazy_extract`, `max_lazy_extract`,
+`weights`). `learn`'s `--extract` still exists for pre-warming, but
+diagnosis-time lazy extraction is the default path.
 
-```json
-"known_issues": {
-  "top_matches": 10,
-  "lazy_extract": true,
-  "max_lazy_extract": 10,
-  "weights": {
-    "base": 5.0,
-    "exact_fingerprint": 1.0,
-    "same_fault_class": 0.8,
-    "same_subsystem": 0.6,
-    "token_similarity": 1.0,
-    "log_line": 0.3,
-    "device_or_codes": 0.2,
-    "fix_pointer": 1.0,
-    "fixed_bug": 0.8,
-    "patch": 0.6,
-    "tracker_report": 0.4,
-    "recency": 0.3
-  }
-}
+## RHEL versioned documentation (known/fixed issues)
+
+`docs.redhat.com` blocks automated clients with HTTP 403. Rather than spoofing
+a browser, the official pages are imported from browser-saved HTML:
+
+```bash
+# Save the official pages:
+#   whats_new-rhel_10_3_known_issues  -> 10.3-known.html
+#   whats_new-rhel_10_3_fixed_issues  -> 10.3-fixed.html
+dmesg-agent learn --redhat 10.3 --redhat-html /path/to/saved
+dmesg-agent learn --redhat-all --redhat-html /path/to/saved   # 10.0–10.3
 ```
 
-(`~/.config/dmesg-agent/config.json`; `learn`'s `--extract` still exists for
-pre-warming, but diagnosis-time lazy extraction is the default path.)
+- The parser extracts issue headings/definition-list entries and stores only a
+  compact record: title, ≤200-char summary, anchor URL, `version_tag`
+  (`RHEL 10.3`) and status (`known`/`fixed`). Full page text is never stored.
+- Version-tagged docs are excluded from fingerprint/series dedup: two NVMe
+  entries (known + fixed) or different minor releases remain distinct rows.
+- Diagnosis detects the RHEL `major.minor` from `--issue` first, then the
+  collected distro string, and passes it as an exact version filter to recall.
+  10.2 docs are never injected into a 10.3 diagnosis; if no version is
+  detected, version-tagged docs are skipped.
+- A direct fetch without `--redhat-html` fails with the URL and file-name
+  instructions instead of bypassing the 403 protection.
+- The parser supports headings and `<dt>/<dd>` lists; inspect the store after
+  an import and adjust if a page uses a different layout.
 
 ## Stage 5: scheduled ingestion
 

@@ -27,9 +27,10 @@ FILE_KEYS = (
     "extra_body", "known_issues",
 )
 
-# Diagnosis-time match scoring. Every number is tunable in the config file:
-#   "known_issues": {"weights": {...}, "top_matches": 10, ...}
-DEFAULT_MATCH_WEIGHTS = {
+# Diagnosis-time match scoring. The project defaults live in
+# dmesg_agent/known_issue_defaults.json (versioned with the code); a user
+# config file may override any subset under "known_issues".
+_DEFAULT_MATCH_WEIGHTS = {
     "base": 5.0,
     "exact_fingerprint": 1.0,
     "same_fault_class": 0.8,
@@ -43,12 +44,37 @@ DEFAULT_MATCH_WEIGHTS = {
     "tracker_report": 0.4,
     "recency": 0.3,
 }
-DEFAULT_KNOWN_ISSUE_CONFIG = {
+_DEFAULT_KNOWN_ISSUE_CONFIG = {
     "top_matches": 10,
     "lazy_extract": True,
     "max_lazy_extract": 10,
-    "weights": DEFAULT_MATCH_WEIGHTS,
+    "weights": _DEFAULT_MATCH_WEIGHTS,
 }
+
+
+def _project_known_issue_defaults() -> dict:
+    path = Path(__file__).with_name("known_issue_defaults.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        raw = data.get("known_issues") if isinstance(data, dict) else None
+    except (OSError, json.JSONDecodeError):
+        raw = None
+    config = dict(_DEFAULT_KNOWN_ISSUE_CONFIG)
+    weights = dict(_DEFAULT_MATCH_WEIGHTS)
+    if isinstance(raw, dict):
+        for key in ("top_matches", "lazy_extract", "max_lazy_extract"):
+            if key in raw:
+                config[key] = raw[key]
+        if isinstance(raw.get("weights"), dict):
+            weights.update({k: v for k, v in raw["weights"].items()
+                            if k in _DEFAULT_MATCH_WEIGHTS})
+    config["weights"] = weights
+    return config
+
+
+DEFAULT_KNOWN_ISSUE_CONFIG = _project_known_issue_defaults()
+DEFAULT_MATCH_WEIGHTS = DEFAULT_KNOWN_ISSUE_CONFIG["weights"]
 
 
 @dataclass

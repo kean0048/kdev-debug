@@ -191,6 +191,10 @@ def _known_issues_details(result: dict) -> str:
             model = (f"{_e(u.get('used', '?'))} — "
                      f"{_e(_trim(u.get('why', ''), 90))}" if u else "not reported")
             record = "extracted" if m.get("extracted") else "index only"
+            klass = (f"{_e(m.get('subsystem', '?'))}/"
+                     f"{_e(m.get('fault_class', '?'))}")
+            if m.get("version_tag"):
+                klass += f" · {_e(m['version_tag'])}"
             ref = ""
             urls = m.get("urls") or []
             url = str(urls[0]) if urls else ""
@@ -199,8 +203,7 @@ def _known_issues_details(result: dict) -> str:
                 ref = f'<a href="{_e(url)}">link</a>'
             rows.append(
                 f"<tr><td>{_e(m.get('id', '?'))}</td>"
-                f"<td>{_e(m.get('subsystem', '?'))}/"
-                f"{_e(m.get('fault_class', '?'))}</td>"
+                f"<td>{klass}</td>"
                 f"<td>{_e(_trim(m.get('title', ''), 90))}</td>"
                 f"<td>{record}</td>"
                 f"<td>{_e(_trim(m.get('match', ''), 80))}</td>"

@@ -34,7 +34,7 @@ dmesg-agent = "dmesg_agent.cli:main"
 include = ["dmesg_agent*"]
 
 [tool.setuptools.package-data]
-dmesg_agent = ["scorecards/*.json"]
+dmesg_agent = ["scorecards/*.json", "known_issue_defaults.json"]
 
 [tool.setuptools.dynamic]
 version = {attr = "dmesg_agent.__version__"}

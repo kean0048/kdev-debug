@@ -460,13 +460,16 @@ def _known_issues_appendix(out: list[str], result: dict) -> None:
         else:
             model = "not reported"
         record = "extracted" if m.get("extracted") else "index only"
+        klass = (f"{_esc(m.get('subsystem', '?'))}/"
+                 f"{_esc(m.get('fault_class', '?'))}")
+        if m.get("version_tag"):
+            klass += f" · {_esc(m['version_tag'])}"
         urls = m.get("urls") or []
         url = str(urls[0]) if urls else ""
         ref = (f"[link]({url})" if url.startswith(("http://", "https://"))
                and not any(c in url for c in " <>\n\t|") else "")
         out.append(
-            f"| {m.get('id', '?')} | {_esc(m.get('subsystem', '?'))}/"
-            f"{_esc(m.get('fault_class', '?'))} | {_esc(_short(m.get('title', ''), 90))} "
+            f"| {m.get('id', '?')} | {klass} | {_esc(_short(m.get('title', ''), 90))} "
             f"| {record} | {_esc(_short(m.get('match', ''), 80))} "
             f"| {_esc(m.get('block', ''))} | {model} | {ref} |")
     out.append("")

@@ -10,6 +10,15 @@ def _isolate(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+def test_known_issue_defaults_come_from_project(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    config = cfg_mod.load_known_issue_config()
+    assert config["top_matches"] == 10
+    assert config["lazy_extract"] is True
+    assert config["weights"]["base"] == 5.0
+    assert config["weights"]["exact_fingerprint"] == 1.0
+
+
 def test_known_issue_config_merges_and_preserves(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     path = cfg_mod.config_path()

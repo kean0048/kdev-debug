@@ -1,0 +1,21 @@
+{
+  "known_issues": {
+    "top_matches": 10,
+    "lazy_extract": true,
+    "max_lazy_extract": 10,
+    "weights": {
+      "base": 5.0,
+      "exact_fingerprint": 1.0,
+      "same_fault_class": 0.8,
+      "same_subsystem": 0.6,
+      "token_similarity": 1.0,
+      "log_line": 0.3,
+      "device_or_codes": 0.2,
+      "fix_pointer": 1.0,
+      "fixed_bug": 0.8,
+      "patch": 0.6,
+      "tracker_report": 0.4,
+      "recency": 0.3
+    }
+  }
+}

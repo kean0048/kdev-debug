@@ -13,6 +13,7 @@ diagnosis at all.
 
 from __future__ import annotations
 
+import re
 import sys
 from pathlib import Path
 
@@ -25,6 +26,30 @@ from ..source_fetch import fetch_source
 from . import register
 
 _MAX_BLOCK_CHARS = 20_000
+_RHEL_PATTERNS = (
+    re.compile(r"(?i)\b(?:rhel|red\s*hat\s+enterprise\s+linux|"
+               r"redhat\s+enterprise\s+linux)\s*(?:v(?:ersion)?\s*)?"
+               r"(\d+)\.(\d+)\b"),
+    re.compile(r"(?i)\brhel[-_ ]?(\d+)\.(\d+)\b"),
+)
+
+
+def _detect_rhel_version(ctx) -> str | None:
+    """Product version for version-tagged docs: issue text first, distro next.
+
+    The reporter's description wins over the collected distro string; a bare
+    kernel version is never treated as a RHEL version.
+    """
+    texts = [getattr(ctx, "issue_text", "") or ""]
+    bundle = getattr(ctx, "bundle", None)
+    if bundle is not None:
+        texts.append(getattr(bundle, "distro", "") or "")
+    for text in texts:
+        for pattern in _RHEL_PATTERNS:
+            match = pattern.search(str(text))
+            if match:
+                return f"RHEL {match.group(1)}.{match.group(2)}"
+    return None
 
 
 def _reload(store, matches: list[dict]) -> list[dict]:
@@ -106,6 +131,9 @@ def known_issues(ctx) -> None:
     cfg = load_known_issue_config()
     top_n = int(cfg.get("top_matches", 10))
     weights = cfg.get("weights") or None
+    rhel_version = _detect_rhel_version(ctx)
+    if rhel_version:
+        ctx.log("[4/5]", f"RHEL version for version-tagged docs: {rhel_version}")
     try:
         with KnownIssueStore(db) as store:
             total = store.count()
@@ -123,6 +151,7 @@ def known_issues(ctx) -> None:
                         weights=weights, has_log=cls.has_log,
                         has_dev=bool(core.get("dev")),
                         has_codes=bool(core.get("codes")),
+                        version_filter=rhel_version,
                         limit=top_n):
                     match = dict(match)
                     match["block"] = f"L{block.start}-{block.end}"
@@ -143,6 +172,8 @@ def known_issues(ctx) -> None:
         "status": "matched" if matches else "no-match",
         "store": str(db), "store_total": total, "matches": matches,
     }
+    if rhel_version:
+        ctx.known_issues_meta["version"] = rhel_version
     if not matches:
         ctx.log("[4/5]", f"known issues: 0 matches (store: {total} issues)")
         return

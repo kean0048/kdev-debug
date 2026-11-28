@@ -260,6 +260,8 @@ dmesg-agent learn --lore-search 'nvme timeout' [--full-threads]
 dmesg-agent learn --tracker-query 'nvme timeout'
                   [--bugzilla BASE]... [--launchpad] [--gitlab PROJECT_URL]...
                   [--tracker-limit 25] [--gitlab-token TOKEN]
+dmesg-agent learn --redhat 10.3 [--redhat-html DIR]
+dmesg-agent learn --redhat-all [--redhat-html DIR]
 ```
 
 `--max-mb`, `--max-queries`, `--since-year` and `--only` are short aliases for
@@ -588,7 +590,9 @@ a diagnosis. Report-only records (`Record: index only`) are still injected and
 treated as corroboration leads — "someone else saw this" — even when no
 cause/fix has been extracted.
 
-Weights and lazy-extraction limits are in `~/.config/dmesg-agent/config.json`:
+Weights and lazy-extraction limits default to the versioned project file
+`dmesg_agent/known_issue_defaults.json`. A `known_issues` section in
+`~/.config/dmesg-agent/config.json` is optional and overrides any subset:
 
 ```json
 "known_issues": {
@@ -603,6 +607,29 @@ Weights and lazy-extraction limits are in `~/.config/dmesg-agent/config.json`:
   }
 }
 ```
+
+### RHEL versioned known/fixed issues
+
+`docs.redhat.com` returns HTTP 403 to automated clients, so the official
+release-documentation pages are imported from browser-saved HTML instead of
+being scraped:
+
+```bash
+# open the official page in a browser, File → Save Page As:
+#   .../whats_new-rhel_10_3_known_issues  -> 10.3-known.html
+#   .../whats_new-rhel_10_3_fixed_issues  -> 10.3-fixed.html
+dmesg-agent learn --redhat 10.3 --redhat-html /path/to/saved
+dmesg-agent learn --redhat-all --redhat-html /path/to/saved   # 10.0–10.3
+```
+
+Each entry is stored as a compact record tagged `RHEL 10.3` (title, ≤200-char
+summary, anchor URL; no page text). During diagnosis the plugin detects the
+RHEL major.minor from `--issue` first, then from the collected distro string,
+and only considers version-tagged docs for that **exact** version — 10.2 docs
+are never mixed into a 10.3 diagnosis. With no detected version, version-tagged
+docs are skipped. Fixed entries carry `status=fixed`; known entries are
+`known`. The parser handles headings and definition lists; a saved page with a
+different layout can be inspected via `--verbose`/the store.
 
 `learn` (no source needed; `--auto` is kept as a compatible alias) walks the
 built-in catalog (`dmesg_agent/ingest_catalog.py`) instead of requiring

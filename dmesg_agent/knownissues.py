@@ -211,6 +211,7 @@ CREATE TABLE IF NOT EXISTS known_issues (
   extracted_at TEXT NOT NULL DEFAULT '',
   extraction_model TEXT NOT NULL DEFAULT '',
   source_date TEXT NOT NULL DEFAULT '',
+  version_tag TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'unknown',
   ingested_at TEXT NOT NULL,
   UNIQUE(source, source_id)
@@ -248,6 +249,7 @@ class KnownIssueStore:
             "extracted_at": "TEXT NOT NULL DEFAULT ''",
             "extraction_model": "TEXT NOT NULL DEFAULT ''",
             "source_date": "TEXT NOT NULL DEFAULT ''",
+            "version_tag": "TEXT NOT NULL DEFAULT ''",
         }
         for name, ddl in migrations.items():
             if name not in cols:  # migrate an earlier stage-1 DB
@@ -275,7 +277,7 @@ class KnownIssueStore:
                classification: Classification, root_cause: str = "",
                fix: dict | None = None, confidence: float = 0.0,
                status: str = "unknown", series_key: str = "",
-               source_date: str = "") -> bool:
+               source_date: str = "", version_tag: str = "") -> bool:
         """Insert or dedupe. Returns True when a NEW row was created.
 
         Dedup rules, in order: (source, source_id) idempotency; the same
@@ -291,16 +293,21 @@ class KnownIssueStore:
         title = (title or "")[:TITLE_LEN]
         root_cause = (root_cause or "")[:ROOT_CAUSE_LEN]
         dup = None
-        if series_key:
-            dup = self._conn.execute(
-                "SELECT id, urls_json, source_date, status, fix_json "
-                "FROM known_issues WHERE series_key=? LIMIT 1",
-                (series_key,)).fetchone()
-        if dup is None:
-            dup = self._conn.execute(
-                "SELECT id, urls_json, source_date, status, fix_json "
-                "FROM known_issues WHERE fingerprint=? LIMIT 1",
-                (classification.fingerprint,)).fetchone()
+        # Versioned documentation entries are distinct issues even when they
+        # share a structural signature (e.g. two NVMe known/fixed entries).
+        # Only the (source, source_id) idempotency key de-duplicates them.
+        if not source.startswith("redhat-docs"):
+            if series_key:
+                dup = self._conn.execute(
+                    "SELECT id, urls_json, source_date, status, fix_json "
+                    "FROM known_issues WHERE series_key=? AND version_tag=? "
+                    "LIMIT 1", (series_key, version_tag)).fetchone()
+            if dup is None:
+                dup = self._conn.execute(
+                    "SELECT id, urls_json, source_date, status, fix_json "
+                    "FROM known_issues WHERE fingerprint=? AND version_tag=? "
+                    "LIMIT 1",
+                    (classification.fingerprint, version_tag)).fetchone()
         if dup is not None:
             updates: dict = {}
             urls = json.loads(dup["urls_json"])
@@ -331,8 +338,8 @@ class KnownIssueStore:
         self._conn.execute(
             "INSERT INTO known_issues(source, source_id, series_key, urls_json, "
             "subsystem, fault_class, fingerprint, core_json, tokens_json, title, "
-            "root_cause, fix_json, confidence, source_date, status, ingested_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "root_cause, fix_json, confidence, source_date, version_tag, status, "
+            "ingested_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source, source_id, series_key,
              json.dumps([url] if url else [], ensure_ascii=False),
              classification.subsystem, classification.fault_class,
@@ -340,7 +347,8 @@ class KnownIssueStore:
              json.dumps(classification.core, ensure_ascii=False),
              json.dumps(classification.tokens, ensure_ascii=False),
              title, root_cause, json.dumps(fix, ensure_ascii=False),
-             float(confidence), str(source_date or "")[:40], status, _now()))
+             float(confidence), str(source_date or "")[:40],
+             str(version_tag or "")[:40], status, _now()))
         self._conn.commit()
         return True
 
@@ -365,7 +373,8 @@ class KnownIssueStore:
              limit: int = 100) -> list[dict]:
         sql = ("SELECT id, source, source_id, urls_json, subsystem, fault_class, "
                "fingerprint, title, symptom, root_cause, fix_json, confidence, "
-               "extracted, source_date, status, ingested_at FROM known_issues")
+               "extracted, source_date, version_tag, status, ingested_at "
+               "FROM known_issues")
         clauses, params = [], []
         if subsystem:
             clauses.append("subsystem=?")
@@ -407,7 +416,8 @@ class KnownIssueStore:
     def search(self, *, fingerprint: str = "", fault_classes=None,
                subsystems=None, tokens=None, limit: int = 5,
                weights: dict | None = None, has_log: bool = False,
-               has_dev: bool = False, has_codes: bool = False) -> list[dict]:
+               has_dev: bool = False, has_codes: bool = False,
+               version_filter: str | None = None) -> list[dict]:
         """Recall known issues for a live diagnosis, scored for THIS problem.
 
         Every candidate starts at `base`; weights from the config file add
@@ -435,10 +445,15 @@ class KnownIssueStore:
         rows = self._conn.execute(
             "SELECT id, source, source_id, urls_json, subsystem, fault_class, "
             "fingerprint, tokens_json, title, symptom, root_cause, fix_json, "
-            "confidence, log_snippets_json, extracted, source_date, status, "
-            "ingested_at FROM known_issues ORDER BY id DESC").fetchall()
+            "confidence, log_snippets_json, extracted, source_date, version_tag, "
+            "status, ingested_at FROM known_issues ORDER BY id DESC").fetchall()
         out: list[dict] = []
         for row in rows:
+            # Versioned documentation (e.g. RHEL known/fixed issues) is only
+            # eligible for an exact product-version match. Never mix 10.2 with
+            # 10.3, and never inject versioned docs when the version is unknown.
+            if row["version_tag"] and row["version_tag"] != version_filter:
+                continue
             row_tokens = set(json.loads(row["tokens_json"]))
             sim = (len(q_tokens & row_tokens) / len(q_tokens | row_tokens)
                    if q_tokens and row_tokens else 0.0)
@@ -474,17 +489,20 @@ class KnownIssueStore:
             if fix.get("commit"):
                 score += w["fix_pointer"]
                 why.append("known fix commit")
+            if row["version_tag"]:
+                why.append(f"version {row['version_tag']}")
             if row["status"] == "fixed":
                 score += w["fixed_bug"]
-                why.append("fixed tracker bug")
+                why.append("fixed issue")
             title_lower = str(row["title"]).lower().lstrip()
             if title_lower.startswith(("[patch", "re: [patch")):
                 score += w["patch"]
                 why.append("patch")
             source = str(row["source"])
-            if source.startswith(("bugzilla:", "gitlab:")) or source == "launchpad":
+            if source.startswith(("bugzilla:", "gitlab:", "redhat-docs")) \
+                    or source == "launchpad":
                 score += w["tracker_report"]
-                why.append("tracker report")
+                why.append("tracker/doc report")
             date_text = row["source_date"]
             try:
                 age = max(0, now_year - datetime.fromisoformat(date_text).year)
