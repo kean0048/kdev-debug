@@ -576,7 +576,9 @@ external reports — never as evidence. Select a store with
 lists every injected match (match reason, source segment, upstream link) and
 the model's `known_issue_usage` verdict (applied / considered / rejected);
 zero matches — or a missing store — are stated explicitly, so you can tell
-whether the community store influenced a diagnosis.
+whether the community store influenced a diagnosis. Report-only records
+(`Record: index only`) are still injected and treated as corroboration leads —
+"someone else saw this" — even when no cause/fix has been extracted.
 
 `learn` (no source needed; `--auto` is kept as a compatible alias) walks the
 built-in catalog (`dmesg_agent/ingest_catalog.py`) instead of requiring
@@ -584,11 +586,14 @@ per-topic commands: one targeted lore query per common fault
 class/subsystem plus kernel.org Bugzilla queries, under a global download
 budget (`--max-mb`, alias `--auto-max-mb`). Lore queries are split into
 per-year windows (`--since-year`, default 2018, newest first), so broad topics
-are covered without exceeding a single-download cap. Bugzilla issues keep the
-bug id + URL as their fix pointer; only the reporter's first comment is read
-(transiently, never stored). Repeated or `--loop` runs dedupe by source
-id/fingerprint and keep extracting pending records, so coverage and compact
-fix pointers accumulate.
+are covered without exceeding a single-download cap. A persistent worklist
+cursor resumes at the next entry/year when the budget runs out, so
+budget-limited (and scheduled) runs make progress instead of re-scanning the
+front of the catalog. Bugzilla issues keep the bug id + URL as their fix
+pointer; only the reporter's first comment is read (transiently, never
+stored). Fix-bearing mail is extracted first when `--max-extract` is capped.
+Repeated or `--loop` runs dedupe by source id/fingerprint, so coverage and
+compact fix pointers accumulate.
 
 The same catalog runs on a schedule in GitHub Actions
 (`.github/workflows/known-issues.yml`); the rebuilt SQLite store is uploaded

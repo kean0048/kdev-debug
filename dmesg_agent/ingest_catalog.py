@@ -15,6 +15,7 @@ of re-paying for already-known records.
 from __future__ import annotations
 
 DEFAULT_TRACKER_BASE = "https://bugzilla.kernel.org"
+DEFAULT_FEDORA_BASE = "https://bugzilla.redhat.com"
 DEFAULT_MAX_MB = 32
 DEFAULT_TRACKER_LIMIT = 8
 
@@ -42,10 +43,18 @@ CATALOG: list[dict] = [
      "lore": "md raid failure", "max_mb": 32},
     {"id": "block-io", "subsystem": "storage",
      "lore": "I/O error blk_update_request", "max_mb": 32},
+    {"id": "overlayfs-error", "subsystem": "storage",
+     "lore": "overlayfs error", "max_mb": 24},
+    {"id": "io-uring", "subsystem": "storage",
+     "lore": "io_uring error", "max_mb": 24},
+    {"id": "dm-crypt", "subsystem": "storage",
+     "lore": "dm-crypt error", "max_mb": 24},
     # memory
     {"id": "oom-kill", "subsystem": "memory",
      "lore": "Out of memory Killed process", "max_mb": 48,
-     "bugzilla": "out of memory killed process"},
+     "bugzilla": "out of memory killed process",
+     "fedora": "out of memory killed process",
+     "launchpad": "out of memory killed process"},
     {"id": "page-alloc", "subsystem": "memory",
      "lore": "page allocation failure order", "max_mb": 32},
     {"id": "kasan", "subsystem": "memory",
@@ -53,9 +62,12 @@ CATALOG: list[dict] = [
     # gpu
     {"id": "amdgpu-ring", "subsystem": "gpu",
      "lore": "amdgpu ring timeout", "max_mb": 48,
-     "bugzilla": "amdgpu ring timeout"},
+     "bugzilla": "amdgpu ring timeout",
+     "fedora": "amdgpu ring timeout",
+     "launchpad": "amdgpu ring timeout"},
     {"id": "i915-hang", "subsystem": "gpu",
-     "lore": "i915 GPU hang", "max_mb": 48, "bugzilla": "i915 gpu hang"},
+     "lore": "i915 GPU hang", "max_mb": 48, "bugzilla": "i915 gpu hang",
+     "launchpad": "i915 gpu hang"},
     {"id": "xe-hang", "subsystem": "gpu",
      "lore": "xe GPU hang", "max_mb": 32},
     {"id": "nvrm-error", "subsystem": "gpu",
@@ -64,25 +76,36 @@ CATALOG: list[dict] = [
     # firmware / usb / network
     {"id": "iwlwifi-firmware", "subsystem": "firmware",
      "lore": 'iwlwifi "no suitable firmware found"', "max_mb": 16,
-     "bugzilla": "iwlwifi firmware"},
+     "bugzilla": "iwlwifi firmware",
+     "fedora": "iwlwifi firmware",
+     "launchpad": "iwlwifi firmware"},
     {"id": "iwlwifi-be200", "subsystem": "firmware",
      "lore": "iwlwifi BE200 firmware", "max_mb": 16,
      "bugzilla": "iwlwifi BE200 firmware"},
     {"id": "xhci-reset", "subsystem": "usb",
      "lore": "xhci reset failed", "max_mb": 32,
      "bugzilla": "xhci reset"},
+    {"id": "usb-reset", "subsystem": "usb",
+     "lore": "usb reset device descriptor read", "max_mb": 24},
     {"id": "netdev-watchdog", "subsystem": "network",
      "lore": "NETDEV WATCHDOG transmit queue timed out", "max_mb": 32},
     {"id": "e1000e-reset", "subsystem": "network",
      "lore": "e1000e reset", "max_mb": 32},
+    {"id": "r8169-timeout", "subsystem": "network",
+     "lore": "r8169 timeout", "max_mb": 24},
+    {"id": "ath11k-firmware", "subsystem": "network",
+     "lore": "ath11k firmware", "max_mb": 24},
     {"id": "nfs-timeout", "subsystem": "network",
      "lore": "nfs server not responding", "max_mb": 24},
     # hardware / thermal
     {"id": "aer", "subsystem": "hardware",
      "lore": "AER corrected error", "max_mb": 32,
-     "bugzilla": "AER corrected error"},
+     "bugzilla": "AER corrected error",
+     "launchpad": "AER corrected error"},
     {"id": "mce", "subsystem": "hardware",
      "lore": "machine check exception", "max_mb": 32},
+    {"id": "thunderbolt-error", "subsystem": "hardware",
+     "lore": "thunderbolt error", "max_mb": 24},
     {"id": "thermal-critical", "subsystem": "thermal",
      "lore": "thermal zone critical temperature", "max_mb": 32},
     # locking
@@ -93,6 +116,8 @@ CATALOG: list[dict] = [
      "lore": "task blocked for more than", "max_mb": 32},
     {"id": "rcu-stall", "subsystem": "locking",
      "lore": "INFO: rcu detected stall", "max_mb": 32},
+    {"id": "workqueue-hang", "subsystem": "locking",
+     "lore": "workqueue lockup", "max_mb": 24},
 ]
 
 

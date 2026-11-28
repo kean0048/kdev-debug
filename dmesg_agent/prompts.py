@@ -114,8 +114,11 @@ def build_messages(bundle: RawBundle, blocks_text: str, prefetch_text: str = "",
              f"If one is a plausible match, say so explicitly and use it to sharpen "
              f"the root cause and next steps. Never cite it as evidence: every "
              f"evidence.quote must still come verbatim from this host's log or "
-             f"collected output. Also fill known_issue_usage with one entry per "
-             f"record id (applied / considered / rejected).\n"
+             f"collected output. A matching entry may be only a report with no "
+             f"known cause/fix; that still corroborates that others have seen "
+             f"the issue — mention it as an external lead, never as proof. "
+             f"Also fill known_issue_usage with one entry per record id "
+             f"(applied / considered / rejected).\n"
              ) if known_issues_text else ""
     facts = (f"[Deterministic facts — extracted by rules from the log and collected output]\n"
              f"{facts_text}\n"
@@ -167,6 +170,8 @@ def render_known_issues(matches: list[dict], max_chars: int = 1_800) -> str:
         parts.append(f"- #{m.get('id')} [{m.get('subsystem') or '?'}/"
                      f"{m.get('fault_class') or '?'}] {title} "
                      f"(match: {m.get('match', '')})")
+        if not m.get("extracted"):
+            parts.append("  (report only: no extracted cause/fix)")
         if m.get("symptom"):
             parts.append(f"  Symptom: {str(m['symptom'])[:160]}")
         if m.get("root_cause"):

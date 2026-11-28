@@ -190,6 +190,7 @@ def _known_issues_details(result: dict) -> str:
             u = usage.get(str(m.get("id")))
             model = (f"{_e(u.get('used', '?'))} — "
                      f"{_e(_trim(u.get('why', ''), 90))}" if u else "not reported")
+            record = "extracted" if m.get("extracted") else "index only"
             ref = ""
             urls = m.get("urls") or []
             url = str(urls[0]) if urls else ""
@@ -201,6 +202,7 @@ def _known_issues_details(result: dict) -> str:
                 f"<td>{_e(m.get('subsystem', '?'))}/"
                 f"{_e(m.get('fault_class', '?'))}</td>"
                 f"<td>{_e(_trim(m.get('title', ''), 90))}</td>"
+                f"<td>{record}</td>"
                 f"<td>{_e(_trim(m.get('match', ''), 80))}</td>"
                 f"<td>{_e(m.get('block', ''))}</td><td>{model}</td>"
                 f"<td>{ref}</td></tr>")
@@ -208,8 +210,8 @@ def _known_issues_details(result: dict) -> str:
                 f"({_e(ki.get('store_total', '?'))} issues) — "
                 f"<b>{len(matches)} match(es)</b> injected into the analysis "
                 f"prompt.</p><table><thead><tr><th>#</th><th>Class</th>"
-                f"<th>Title</th><th>Why it matched</th><th>Segment</th>"
-                f"<th>Model usage</th><th>Ref</th></tr></thead>"
+                f"<th>Title</th><th>Record</th><th>Why it matched</th>"
+                f"<th>Segment</th><th>Model usage</th><th>Ref</th></tr></thead>"
                 f"<tbody>{''.join(rows)}</tbody></table>")
     return ("<details><summary>Appendix: community known-issue recall "
             "(external, not evidence)</summary>" + body + "</details>")

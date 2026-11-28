@@ -26,6 +26,55 @@ def test_catalog_covers_main_subsystems():
         assert entry.get("lore") or entry.get("bugzilla")
         assert 1 <= entry.get("max_mb", 32) <= 256
         assert entry.get("tracker_limit", 8) >= 1
+    assert any(entry.get("launchpad") for entry in CATALOG)
+    assert any(entry.get("fedora") for entry in CATALOG)
+
+
+def test_fix_bearing_mail_extracts_first():
+    from dmesg_agent.plugins.learn import _extract_priority
+    fix = {"title": "nvme: fix timeout", "body": "Fixes: abc1234",
+           "source": "lore"}
+    patch = {"title": "[PATCH] nvme: cleanup", "body": "", "source": "lore"}
+    chat = {"title": "Re: discussion", "body": "", "source": "lore"}
+    assert _extract_priority(fix) > _extract_priority(patch)
+    assert _extract_priority(patch) > _extract_priority(chat)
+
+
+def test_auto_worklist_resumes_after_budget(monkeypatch, tmp_path):
+    from dmesg_agent.plugins import learn as learn_mod
+    calls = []
+
+    def fake_lore(query, full_threads=False, max_mb=128, progress=None):
+        calls.append(("lore", query))
+        src = tmp_path / "big.mbox"
+        src.write_text(
+            "From a@example.com Mon Nov 25 10:00:00 2026\n"
+            "Message-ID: <big@example.com>\n"
+            "Date: Mon, 25 Nov 2026 10:00:00 +0000\n"
+            "Subject: [PATCH] nvme: fix timeout on controller reset\n\n"
+            + "x" * 1_200_000 + "\n")
+        return str(src)
+
+    def fake_bugzilla(base, query, limit=8, progress=None):
+        calls.append(("bugzilla", query))
+        return [{"source": "bugzilla:test", "source_id": "9",
+                 "url": "https://b/9", "title": "ata6: hardreset failed",
+                 "body": "[1.0] ata6: hardreset failed", "date": ""}]
+
+    monkeypatch.setattr(learn_mod, "fetch_lore_search", fake_lore)
+    monkeypatch.setattr(learn_mod, "fetch_bugzilla", fake_bugzilla)
+    db = tmp_path / "ki.db"
+    argv = ["--max-queries", "1", "--since-year", str(datetime.now().year),
+            "--max-mb", "1", "--db", str(db)]
+    assert learn_mod.learn(argv) == 0
+    assert [call[0] for call in calls] == ["lore"]
+    calls.clear()
+    # The budget stopped the first run mid-worklist; the next run resumes at
+    # the tracker item instead of re-downloading the same lore year.
+    assert learn_mod.learn(argv) == 0
+    assert [call[0] for call in calls] == ["bugzilla"]
+    store = KnownIssueStore(db)
+    assert store.count() == 2
 
 
 def test_parser_accepts_auto_flags():

@@ -125,9 +125,11 @@ def test_render_includes_known_issue_recall_trace():
     assert "community known-issue recall" in report
     assert "iwlwifi BE200" in report and "applied" in report and "L6-17" in report
     assert "never evidence" in report
+    assert "index only" in report  # no `extracted` flag in this fixture
     html = render_html(r, RawBundle(dmesg_text=""), VerifySummary(),
                        [Block(1, 1, ["firmware"])], ["[1.0] x"])
     assert "community known-issue recall" in html and "iwlwifi BE200" in html
+    assert "index only" in html
 
 
 def test_render_known_issue_zero_matches_is_explicit():

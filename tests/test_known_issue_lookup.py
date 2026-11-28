@@ -105,6 +105,20 @@ def test_post_attaches_recall_trace_and_model_usage():
     assert "known_issues" not in disabled.result
 
 
+def test_unextracted_record_is_still_recalled_as_a_lead(tmp_path):
+    from dmesg_agent.plugins.context_known_issues import known_issues
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    c = classify_text("nvme timeout", LOG)
+    store.upsert(source="lore", source_id="m1", url="https://lore/1",
+                 title="nvme: report of the same timeout", classification=c)
+    store.close()
+    ctx = _ctx(db)
+    known_issues(ctx)
+    assert ctx.known_issues and ctx.known_issues[0]["extracted"] == 0
+    assert "report only" in ctx.known_issues_text
+
+
 def test_known_issues_prompt_block_is_marked_not_evidence():
     msgs = build_messages(RawBundle(dmesg_text=""), "1: x",
                           known_issues_text="- #1 [storage/nvme] example")
@@ -113,6 +127,7 @@ def test_known_issues_prompt_block_is_marked_not_evidence():
     assert "NOT evidence from this host" in user
     assert "- #1 [storage/nvme] example" in user
     assert "known_issue_usage" in user
+    assert "external lead" in user
 
 
 def test_known_issues_plugin_registered_and_flags_parse():

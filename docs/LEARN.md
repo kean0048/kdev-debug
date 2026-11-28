@@ -68,8 +68,9 @@ thread only), or a direct search POST with
 ### Automatic catalog — `learn` (alias `--auto`)
 
 With no other source, `learn` walks `dmesg_agent/ingest_catalog.py`: one
-targeted lore query per high-value fault class/subsystem plus kernel.org
-Bugzilla queries, using the same L1 subsystem names as diagnosis.
+targeted lore query per high-value fault class/subsystem plus Bugzilla
+(kernel.org / Fedora) and Launchpad queries where configured, using the same
+L1 subsystem names as diagnosis.
 
 ```bash
 dmesg-agent learn                       # catalog is the default action
@@ -92,6 +93,13 @@ dmesg-agent learn --loop --interval 86400
   reporter's first comment is read transiently for classification/extraction
   and is never stored. Lore patches carry `Fixes:`/commit trailers instead.
   Launchpad/GitLab remain explicit `--tracker-query` sources.
+- A persistent worklist cursor (`ingest_cursor` source `auto`) records the
+  next (entry, year) item. When the MB budget stops a pass, the next run
+  resumes there; a completed cycle resets to 0 so new mail is picked up.
+  `--only` runs a targeted subset without touching the global cursor.
+- The extraction budget is spent on fix-bearing mail first: patches with
+  `Fixes:`/commit ids, then patches, then everything else — so a capped run
+  yields fix pointers rather than chatter.
 - Extraction stays inline and capped per run (`--max-extract`); repeated or
   `--loop` runs re-see pending records and fill gaps, while source-id and
   fingerprint dedup prevent duplicates. Fix records therefore accumulate over
@@ -208,6 +216,11 @@ asked to declare `known_issue_usage` per injected id (`applied` / `considered`
 shows those declarations next to the match reason, source segment and upstream
 link. Zero matches and a missing store are reported explicitly, so "the
 community store made no difference here" is visible instead of implied.
+
+An unextracted record is still recalled: the prompt labels it `report only:
+no extracted cause/fix` and the report's Record column says `index only`. That
+is deliberately useful — even with no known answer, "someone else reported
+this on <platform>" is a corroboration lead and a place to look, never proof.
 
 Flags: `--known-issues-db PATH` (or `DMESG_AGENT_KNOWN_ISSUES_DB`) and
 `--no-known-issues`. With no store present the plugin is a no-op, so a fresh

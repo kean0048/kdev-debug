@@ -11,8 +11,11 @@ from __future__ import annotations
 import argparse
 import email
 import gzip
+import hashlib
+import json
 import mailbox
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -27,7 +30,8 @@ from pathlib import Path
 from .. import __version__
 from ..config import load_config
 from ..extractor import extract_issue
-from ..ingest_catalog import (CATALOG, DEFAULT_TRACKER_BASE, resolve_ids,
+from ..ingest_catalog import (CATALOG, DEFAULT_FEDORA_BASE,
+                              DEFAULT_TRACKER_BASE, resolve_ids,
                               selected_entries)
 from ..knownissues import (KnownIssueStore, classify_text, is_noise_issue,
                            series_key as series_key_for)
@@ -345,12 +349,28 @@ def _maybe_extract(store, issue: dict, client, args, state: dict) -> None:
               file=sys.stderr)
 
 
+_FIXES_RE = re.compile(r"(?m)^\s*Fixes:\s*\S+", re.I)
+_COMMIT_RE = re.compile(r"\bcommit [0-9a-f]{7,40}\b", re.I)
+
+
+def _extract_priority(issue: dict) -> int:
+    """Fix-bearing mail is extracted first when --max-extract is limited."""
+    title = str(issue.get("title") or "")
+    text = f"{title}\n{issue.get('body') or ''}"
+    if _FIXES_RE.search(text) or _COMMIT_RE.search(text):
+        return 2
+    if title.lower().lstrip().startswith(("[patch", "re: [patch")):
+        return 1
+    return 0
+
+
 def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             client=None, state: dict | None = None) -> dict:
     since = datetime.fromisoformat(args.since) if args.since else None
     state = state or {"extracted": 0, "attempts": 0, "disabled": False}
     new = dedup = filtered = 0
-    for issue in issues:
+    # The extraction budget is scarce: handle patches / fix threads first.
+    for issue in sorted(issues, key=_extract_priority, reverse=True):
         if since and issue["date"]:
             try:
                 if datetime.fromisoformat(issue["date"]) < since:
@@ -478,100 +498,167 @@ def learn(argv: list[str]) -> int:
                     print("error: --only/--auto-only matched no catalog entry",
                           file=sys.stderr)
                     failed = True
-                if entries and not args.auto_only:
-                    print(f"auto: {len(entries)} catalog entr(ies), budget "
-                          f"{args.auto_max_mb or '∞'} MB — `learn --list` shows "
-                          f"ids, `--only ID` runs a subset", file=sys.stderr,
-                          flush=True)
+                years = list(_auto_years(args))
+                items: list[tuple[str, dict, int | None]] = []
+                for entry in entries:
+                    for year in years:
+                        items.append(("lore", entry, year))
+                    if entry.get("bugzilla") or entry.get("fedora") \
+                            or entry.get("launchpad"):
+                        items.append(("tracker", entry, None))
+                use_cursor = not args.auto_only and bool(items)
+                pos = 0
+                sig = ""
+                if use_cursor:
+                    spec = [[entry["id"], bool(entry.get("bugzilla")),
+                             bool(entry.get("fedora")),
+                             bool(entry.get("launchpad"))]
+                            for entry in entries]
+                    sig = hashlib.sha1(
+                        json.dumps([spec, years]).encode()).hexdigest()[:12]
+                    try:
+                        saved = json.loads(store.get_watermark("auto") or "{}")
+                    except ValueError:
+                        saved = {}
+                    if saved.get("sig") == sig:
+                        pos = int(saved.get("pos", 0)) % len(items)
+                start_pos = pos
                 budget = args.auto_max_mb * 1024 * 1024 if args.auto_max_mb else None
                 used = 0
                 auto_new = 0
-                auto_entries = 0
+                auto_items = 0
                 auto_errors = 0
-                for idx, entry in enumerate(entries, 1):
+                if items:
+                    print(f"auto: {len(entries)} catalog entr(ies), "
+                          f"{len(items)} work item(s), budget "
+                          f"{args.auto_max_mb or '∞'} MB; starting at "
+                          f"{pos + 1}/{len(items)}", file=sys.stderr, flush=True)
+                while pos < len(items):
                     if budget is not None and used >= budget:
                         print(f"  auto: {args.auto_max_mb} MB budget spent; "
-                              f"skipping the remaining catalog entries",
+                              f"will resume at item {pos + 1}/{len(items)}",
                               file=sys.stderr)
                         break
-                    auto_entries += 1
-                    print(f"[auto {idx}/{len(entries)}] {entry['id']} "
-                          f"({entry['subsystem']})", file=sys.stderr, flush=True)
-                    if entry.get("lore"):
-                        default_cap = int(entry.get("max_mb", 32))
-                        last_mb = [0]
-
-                        def _auto_progress(downloaded: int, _last=last_mb) -> None:
-                            mb = downloaded // (1024 * 1024)
-                            if mb >= _last[0] + 8:
-                                _last[0] = mb
-                                print(f"  downloaded {mb} MB…", file=sys.stderr,
-                                      flush=True)
-
-                        # Year windows keep broad queries below the per-download
-                        # cap (lore's mbox endpoint ignores pagination offsets)
-                        # and spend the budget newest-first.
-                        for year in _auto_years(args):
-                            if budget is not None and used >= budget:
-                                break
+                    kind, entry, year = items[pos]
+                    label = f"{entry['id']} {year}" if kind == "lore" else entry["id"]
+                    print(f"[auto {pos + 1}/{len(items)}] {kind} {label}",
+                          file=sys.stderr, flush=True)
+                    try:
+                        if kind == "lore":
+                            default_cap = int(entry.get("max_mb", 32))
                             cap_mb = default_cap
                             if budget is not None:
                                 cap_mb = min(default_cap, max(
                                     1, int((budget - used) // (1024 * 1024))))
-                            query = f"{entry['lore']} d:{year}0101..{year}1231"
-                            last_mb[0] = 0
+                            query = (f"{entry['lore']} "
+                                     f"d:{year}0101..{year}1231")
+                            last_mb = [0]
+
+                            def _auto_progress(downloaded: int,
+                                               _last=last_mb) -> None:
+                                mb = downloaded // (1024 * 1024)
+                                if mb >= _last[0] + 8:
+                                    _last[0] = mb
+                                    print(f"  downloaded {mb} MB…",
+                                          file=sys.stderr, flush=True)
+
                             print(f"  lore {year}: {entry['lore']!r} "
-                                  f"(≤ {cap_mb} MB)", file=sys.stderr, flush=True)
+                                  f"(≤ {cap_mb} MB)", file=sys.stderr,
+                                  flush=True)
                             try:
                                 tmp = fetch_lore_search(
                                     query, full_threads=args.full_threads,
                                     max_mb=cap_mb, progress=_auto_progress)
                             except ValueError as e:
                                 message = str(e)
-                                if "HTTP 404" in message or "empty response" in message:
-                                    continue  # no matching mail in that year
-                                print(f"warning: auto {entry['id']} {year}: "
-                                      f"{e}", file=sys.stderr)
-                                auto_errors += 1
-                                if budget is not None and "exceeds" in message:
-                                    used += cap_mb * 1024 * 1024
-                                continue
-                            try:
-                                size = Path(tmp).stat().st_size
-                            except OSError:
-                                size = 0
-                            used += size
-                            print(f"  fetched {size / (1024 * 1024):.1f} MB, "
-                                  f"parsing…", file=sys.stderr, flush=True)
-                            try:
-                                issues = iter_mbox(tmp, source=args.source)
-                            except ValueError as e:
-                                print(f"warning: auto {entry['id']} {year}: "
-                                      f"{e}", file=sys.stderr)
-                                auto_errors += 1
+                                if "HTTP 404" not in message \
+                                        and "empty response" not in message:
+                                    print(f"warning: auto {entry['id']} {year}: "
+                                          f"{e}", file=sys.stderr)
+                                    auto_errors += 1
+                                    if budget is not None and "exceeds" in message:
+                                        used += cap_mb * 1024 * 1024
                             else:
-                                auto_new += accumulate(issues)["new"]
-                            finally:
-                                Path(tmp).unlink(missing_ok=True)
-                    if entry.get("bugzilla"):
-                        base = entry.get("tracker_base", DEFAULT_TRACKER_BASE)
-                        print(f"  bugzilla: {entry['bugzilla']!r} at {base}",
-                              file=sys.stderr, flush=True)
-                        try:
-                            issues = fetch_bugzilla(
-                                base, entry["bugzilla"],
-                                limit=entry.get("tracker_limit", 8),
-                                progress=tracker_progress)
-                        except ValueError as e:
-                            print(f"warning: auto {entry['id']}: {e}",
-                                  file=sys.stderr)
-                            auto_errors += 1
+                                try:
+                                    size = Path(tmp).stat().st_size
+                                except OSError:
+                                    size = 0
+                                used += size
+                                print(f"  fetched {size / (1024 * 1024):.1f} MB, "
+                                      f"parsing…", file=sys.stderr, flush=True)
+                                try:
+                                    issues = iter_mbox(tmp, source=args.source)
+                                except ValueError as e:
+                                    print(f"warning: auto {entry['id']} {year}: "
+                                          f"{e}", file=sys.stderr)
+                                    auto_errors += 1
+                                else:
+                                    auto_new += accumulate(issues)["new"]
+                                finally:
+                                    Path(tmp).unlink(missing_ok=True)
                         else:
-                            auto_new += accumulate(issues)["new"]
-                print(f"auto: {auto_entries} catalog entr(ies), "
-                      f"{used / (1024 * 1024):.1f} MB lore downloaded, "
-                      f"+{auto_new} new issue(s), {auto_errors} source "
-                      f"error(s)", file=sys.stderr, flush=True)
+                            if entry.get("bugzilla"):
+                                base = entry.get("tracker_base",
+                                                 DEFAULT_TRACKER_BASE)
+                                print(f"  bugzilla: {entry['bugzilla']!r} at "
+                                      f"{base}", file=sys.stderr, flush=True)
+                                try:
+                                    issues = fetch_bugzilla(
+                                        base, entry["bugzilla"],
+                                        limit=entry.get("tracker_limit", 8),
+                                        progress=tracker_progress)
+                                except ValueError as e:
+                                    print(f"warning: auto {entry['id']}: {e}",
+                                          file=sys.stderr)
+                                    auto_errors += 1
+                                else:
+                                    auto_new += accumulate(issues)["new"]
+                            if entry.get("fedora"):
+                                print(f"  fedora bugzilla: "
+                                      f"{entry['fedora']!r}", file=sys.stderr,
+                                      flush=True)
+                                try:
+                                    issues = fetch_bugzilla(
+                                        DEFAULT_FEDORA_BASE, entry["fedora"],
+                                        limit=entry.get("tracker_limit", 8),
+                                        progress=tracker_progress)
+                                except ValueError as e:
+                                    print(f"warning: auto {entry['id']}: {e}",
+                                          file=sys.stderr)
+                                    auto_errors += 1
+                                else:
+                                    auto_new += accumulate(issues)["new"]
+                            if entry.get("launchpad"):
+                                print(f"  launchpad: "
+                                      f"{entry['launchpad']!r}", file=sys.stderr,
+                                      flush=True)
+                                try:
+                                    issues = fetch_launchpad(
+                                        entry["launchpad"],
+                                        limit=entry.get("tracker_limit", 8),
+                                        progress=tracker_progress)
+                                except ValueError as e:
+                                    print(f"warning: auto {entry['id']}: {e}",
+                                          file=sys.stderr)
+                                    auto_errors += 1
+                                else:
+                                    auto_new += accumulate(issues)["new"]
+                    finally:
+                        pos += 1
+                        auto_items += 1
+                        if use_cursor:
+                            store.set_watermark(
+                                "auto", json.dumps({"sig": sig, "pos": pos}))
+                if use_cursor and pos >= len(items):
+                    store.set_watermark("auto", json.dumps({"sig": sig, "pos": 0}))
+                    print("auto: cycle complete; the next run starts a fresh "
+                          "cycle to pick up new mail", file=sys.stderr)
+                if items:
+                    print(f"auto: {auto_items} work item(s) processed "
+                          f"({start_pos + 1}-{pos}/{len(items)}), "
+                          f"{used / (1024 * 1024):.1f} MB, +{auto_new} new "
+                          f"issue(s), {auto_errors} source error(s)",
+                          file=sys.stderr, flush=True)
             paths = list(args.mbox)
             temps: list[str] = []
             try:

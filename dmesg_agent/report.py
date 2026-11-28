@@ -451,14 +451,15 @@ def _known_issues_appendix(out: list[str], result: dict) -> None:
     out.append(f"- Store: {store} ({total} issue(s)) — **{len(matches)} match(es)** "
                f"injected into the analysis prompt.")
     out.append("")
-    out.append("| # | Class | Title | Why it matched | Segment | Model usage | Ref |")
-    out.append("|---|---|---|---|---|---|---|")
+    out.append("| # | Class | Title | Record | Why it matched | Segment | Model usage | Ref |")
+    out.append("|---|---|---|---|---|---|---|---|")
     for m in matches:
         u = usage.get(str(m.get("id")))
         if u:
             model = f"{_esc(u.get('used', '?'))} — {_esc(_short(u.get('why', ''), 90))}"
         else:
             model = "not reported"
+        record = "extracted" if m.get("extracted") else "index only"
         urls = m.get("urls") or []
         url = str(urls[0]) if urls else ""
         ref = (f"[link]({url})" if url.startswith(("http://", "https://"))
@@ -466,7 +467,7 @@ def _known_issues_appendix(out: list[str], result: dict) -> None:
         out.append(
             f"| {m.get('id', '?')} | {_esc(m.get('subsystem', '?'))}/"
             f"{_esc(m.get('fault_class', '?'))} | {_esc(_short(m.get('title', ''), 90))} "
-            f"| {_esc(_short(m.get('match', ''), 80))} "
+            f"| {record} | {_esc(_short(m.get('match', ''), 80))} "
             f"| {_esc(m.get('block', ''))} | {model} | {ref} |")
     out.append("")
 
