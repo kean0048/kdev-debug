@@ -29,7 +29,7 @@ from pathlib import Path
 
 from .. import __version__
 from ..config import load_config
-from ..extractor import extract_issue
+from ..extractor import compact_message, extract_issue
 from ..ingest_catalog import (CATALOG, DEFAULT_FEDORA_BASE,
                               DEFAULT_TRACKER_BASE, resolve_ids,
                               selected_entries)
@@ -301,21 +301,20 @@ def _auto_years(args) -> range:
     return range(end, start - 1, -1)
 
 
-def _maybe_extract(store, issue: dict, client, args, state: dict) -> None:
-    """LLM-extract one issue's root cause/fix/snippets if still pending."""
-    if client is None or state["disabled"]:
+_EXTRACT_QUEUE_MAX = 2_000
+
+
+def _extract_row(store, row: dict, title: str, body: str, client, args,
+                 state: dict) -> None:
+    """LLM-extract one already-resolved known-issue row."""
+    if state["disabled"]:
         return
     if args.max_extract and state["attempts"] >= args.max_extract:
         return
-    key = series_key_for(issue["title"])
-    row = (store.get_by_source_id(issue["source"], issue["source_id"])
-           or store.get_by_series_key(key))
-    if row is None or row.get("extracted"):
-        return
     state["attempts"] += 1
-    print(f"  extracting: {issue['title'][:70]}", file=sys.stderr, flush=True)
+    print(f"  extracting: {title[:70]}", file=sys.stderr, flush=True)
     try:
-        data = extract_issue(client, issue["title"], issue["body"])
+        data = extract_issue(client, title, body)
     except LLMError as e:
         print(f"warning: extraction failed ({e}); continuing without extraction",
               file=sys.stderr)
@@ -328,7 +327,7 @@ def _maybe_extract(store, issue: dict, client, args, state: dict) -> None:
         return
     if not data:
         print(f"warning: extraction returned unusable JSON for "
-              f"{issue['title'][:60]!r}", file=sys.stderr)
+              f"{title[:60]!r}", file=sys.stderr)
         return
     # Keep the deterministic issue-number pointer even when the extractor
     # returns a different (or empty) fix.
@@ -353,6 +352,58 @@ def _maybe_extract(store, issue: dict, client, args, state: dict) -> None:
             extra += f", {bad_fix} unverified fix pointer(s) dropped"
         print(f"  extracted: {data.get('root_cause', '')[:90]}{extra}",
               file=sys.stderr)
+
+
+def _maybe_extract(store, issue: dict, client, args, state: dict) -> None:
+    """Inline extraction path (explicit sources, or no deferral)."""
+    if client is None or state["disabled"]:
+        return
+    key = series_key_for(issue["title"])
+    row = (store.get_by_source_id(issue["source"], issue["source_id"])
+           or store.get_by_series_key(key))
+    if row is None or row.get("extracted"):
+        return
+    _extract_row(store, row, issue["title"], issue["body"], client, args, state)
+
+
+def _queue_extraction(store, issue: dict, pending: list[dict],
+                      queued_rows: set[int]) -> None:
+    """Remember a candidate for the run-level, globally sorted extraction."""
+    key = series_key_for(issue["title"])
+    row = (store.get_by_source_id(issue["source"], issue["source_id"])
+           or store.get_by_series_key(key))
+    if row is None or row.get("extracted") or row["id"] in queued_rows:
+        return
+    queued_rows.add(row["id"])
+    pending.append({
+        "priority": _extract_priority(issue),
+        "seq": len(queued_rows),
+        "row_id": row["id"],
+        "title": issue["title"],
+        "body": compact_message(issue["title"], issue["body"]),
+    })
+    if len(pending) > _EXTRACT_QUEUE_MAX:
+        pending.sort(key=lambda item: (-item["priority"], item["seq"]))
+        del pending[_EXTRACT_QUEUE_MAX:]
+
+
+def _flush_extractions(store, pending: list[dict], client, args,
+                       state: dict) -> None:
+    """Extract queued candidates in global priority order, under the cap."""
+    if client is None or not pending:
+        return
+    pending.sort(key=lambda item: (-item["priority"], item["seq"]))
+    print(f"extraction phase: {len(pending)} queued candidate(s), "
+          f"cap {args.max_extract or '∞'}", file=sys.stderr, flush=True)
+    for item in pending:
+        if state["disabled"]:
+            break
+        if args.max_extract and state["attempts"] >= args.max_extract:
+            break
+        row = store.get(item["row_id"])
+        if row is None or row.get("extracted"):
+            continue
+        _extract_row(store, row, item["title"], item["body"], client, args, state)
 
 
 _FIXES_RE = re.compile(r"(?m)^\s*Fixes:\s*\S+", re.I)
@@ -381,9 +432,12 @@ def _extract_priority(issue: dict) -> int:
 
 
 def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
-            client=None, state: dict | None = None) -> dict:
+            client=None, state: dict | None = None,
+            pending_extractions: list[dict] | None = None,
+            queued_rows: set[int] | None = None) -> dict:
     since = datetime.fromisoformat(args.since) if args.since else None
     state = state or {"extracted": 0, "attempts": 0, "disabled": False}
+    queued_rows = queued_rows if queued_rows is not None else set()
     new = dedup = filtered = 0
     # The extraction budget is scarce: handle patches / fix threads first.
     for issue in sorted(issues, key=_extract_priority, reverse=True):
@@ -396,7 +450,10 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
         if args.limit and new >= args.limit:
             break
         if issue["source_id"] in seen:
-            _maybe_extract(store, issue, client, args, state)
+            if pending_extractions is not None and client is not None:
+                _queue_extraction(store, issue, pending_extractions, queued_rows)
+            else:
+                _maybe_extract(store, issue, client, args, state)
             continue
         seen.add(issue["source_id"])
         cls = classify_text(issue["title"], issue["body"])
@@ -417,7 +474,10 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             fix=fix, series_key=series_key_for(issue["title"]))
         new += 1 if created else 0
         dedup += 0 if created else 1
-        _maybe_extract(store, issue, client, args, state)
+        if pending_extractions is not None and client is not None:
+            _queue_extraction(store, issue, pending_extractions, queued_rows)
+        else:
+            _maybe_extract(store, issue, client, args, state)
         if args.verbose:
             print(f"  [{cls.subsystem}/{cls.fault_class}] {issue['title'][:70]}")
     return {"new": new, "dedup": dedup, "filtered": filtered}
@@ -462,9 +522,15 @@ def learn(argv: list[str]) -> int:
     try:
         while True:
             total = {"new": 0, "dedup": 0, "filtered": 0}
+            pending_extractions: list[dict] = []
+            queued_rows: set[int] = set()
 
             def accumulate(issues: list[dict]) -> dict:
-                res = _ingest(store, issues, args, seen, client=client, state=state)
+                res = _ingest(
+                    store, issues, args, seen, client=client, state=state,
+                    pending_extractions=(pending_extractions
+                                         if args.extract else None),
+                    queued_rows=queued_rows)
                 total["new"] += res["new"]
                 total["dedup"] += res["dedup"]
                 total["filtered"] += res["filtered"]
@@ -799,6 +865,10 @@ def learn(argv: list[str]) -> int:
             finally:
                 for tmp in temps:
                     Path(tmp).unlink(missing_ok=True)
+            # Crawl first, extract once: the cap is spent on the globally
+            # highest-priority candidates, not on whichever batch came first.
+            if args.extract and pending_extractions:
+                _flush_extractions(store, pending_extractions, client, args, state)
             st = store.stats()
             print(f"learn: +{total['new']} new, {total['dedup']} dedup, "
                   f"{total['filtered']} noise filtered, {state['extracted']} extracted "

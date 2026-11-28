@@ -114,6 +114,45 @@ def test_auto_splits_oversized_year_by_month(monkeypatch, tmp_path):
     assert KnownIssueStore(db).count() == 1
 
 
+def test_extraction_quota_is_global_not_first_batch(monkeypatch, tmp_path):
+    from dmesg_agent.plugins import learn as learn_mod
+    first = tmp_path / "first.mbox"
+    second = tmp_path / "second.mbox"
+    first.write_text(
+        "From a@example.com Mon Nov 25 10:00:00 2026\n"
+        "Message-ID: <first@example.com>\n"
+        "Date: Mon, 25 Nov 2026 10:00:00 +0000\n"
+        "Subject: [PATCH] nvme: cleanup reset path\n\n"
+        "[ 1.0] nvme nvme0: I/O 12 QID 1 timeout, reset controller\n\n")
+    second.write_text(
+        "From b@example.com Mon Nov 25 10:00:00 2026\n"
+        "Message-ID: <second@example.com>\n"
+        "Date: Mon, 25 Nov 2026 10:00:00 +0000\n"
+        "Subject: nvme: fix timeout regression\n\n"
+        "Fixes: abc1234\n"
+        "[ 2.0] nvme nvme1: I/O 99 QID 2 timeout, reset controller\n\n")
+    calls = []
+
+    def fake_extract(client, title, body):
+        calls.append(title)
+        return {"symptom": "s", "root_cause": "r", "fix": {},
+                "log_snippets": [], "confidence": 0.5}
+
+    monkeypatch.setattr(learn_mod, "extract_issue", fake_extract)
+    db = tmp_path / "ki.db"
+    code = learn_mod.learn(["--mbox", str(first), "--mbox", str(second),
+                            "--extract", "--max-extract", "1",
+                            "--db", str(db)])
+    assert code == 0
+    # The second batch's Fixes-bearing mail outranks the first batch's patch,
+    # even though the first batch was ingested first.
+    assert calls == ["nvme: fix timeout regression"]
+    store = KnownIssueStore(db)
+    extracted = [row for row in store.list(limit=10) if row["extracted"]]
+    assert len(extracted) == 1
+    assert extracted[0]["title"] == "nvme: fix timeout regression"
+
+
 def test_parser_accepts_refresh_flags():
     args = build_parser().parse_args(["--refresh", "--refresh-days", "7"])
     assert args.refresh is True

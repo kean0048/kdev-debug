@@ -104,14 +104,17 @@ dmesg-agent learn --refresh            # re-check recently completed items now
   re-check. New catalog entries and new years are pending automatically, and
   catalog changes cannot restart already-finished items. A budget-limited
   pass simply leaves the remaining items pending.
-- The extraction budget is spent on fix-bearing records first: mail with an
-  explicit `Fixes:`/commit pointer, then fixed tracker bugs and patches, then
-  other tracker reports, then chatter — so a capped run yields fix pointers
-  rather than noise. Precedence is evaluated per source batch.
-- Extraction stays inline and capped per run (`--max-extract`); repeated or
-  `--loop` runs re-see pending records and fill gaps, while source-id and
-  fingerprint dedup prevent duplicates. Fix records therefore accumulate over
-  runs without a separate state machine.
+- Crawl and extraction are separate phases in one run: every source is
+  fetched and ingested first (advancing completion timestamps), and candidates
+  go into a bounded in-memory queue (compact text only — never written to the
+  DB). After the crawl the queue is sorted **globally** and extracted under
+  `--max-extract`: explicit `Fixes:`/commit pointers, then fixed tracker bugs
+  and patches, then other tracker reports. The first batch can no longer
+  consume the whole quota; a later batch's better fix can outrank it.
+  `--max-extract 0` extracts the whole queue.
+- Candidates beyond the queue bound (2000) or beyond the cap stay index-only;
+  a later refresh run re-encounters them. Repeated or `--loop` runs dedupe by
+  source id/fingerprint, so coverage accumulates without duplicate rows.
 - `tests/test_ingest_catalog.py` pins the main subsystem coverage and entry
   shape.
 

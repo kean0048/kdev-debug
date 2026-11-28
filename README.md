@@ -593,11 +593,13 @@ item is timestamped and skipped until `--refresh-days` (default 30;
 `--refresh` forces a re-check), so reruns and budget-limited/scheduled runs
 never re-download finished items; new catalog entries and years are picked up
 automatically. Bugzilla issues keep the bug id + URL as their fix pointer;
-only the reporter's first comment is read (transiently, never stored). When
-`--max-extract` is capped, extraction goes to explicit `Fixes:`/commit mail
-first, then fixed tracker bugs and patches, then other reports.
-Repeated or `--loop` runs dedupe by source id/fingerprint, so coverage and
-compact fix pointers accumulate.
+only the reporter's first comment is read (transiently, never stored).
+Crawl and extraction are separate phases: all sources are ingested first, then
+`--max-extract` is spent on a globally priority-sorted in-memory queue
+(explicit `Fixes:`/commit mail, then fixed tracker bugs and patches, then
+other reports) — the first batch cannot consume the whole quota. Repeated or
+`--loop` runs dedupe by source id/fingerprint, so coverage and compact fix
+pointers accumulate.
 
 The same catalog runs on a schedule in GitHub Actions
 (`.github/workflows/known-issues.yml`); the rebuilt SQLite store is uploaded
