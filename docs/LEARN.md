@@ -213,14 +213,20 @@ The `known_issues` context plugin runs after triage in every diagnosis
 
 1. classifies the selected log blocks with `classify_text` (the same rules as
    ingest);
-2. calls `KnownIssueStore.search()` — exact fingerprint 100, same fault class
-   20, same subsystem 5, token Jaccard ≥ 0.20 adds up to 60 (similarity can
-   outrank a class-only match, e.g. the same missing-firmware symptom on a
-   neighbouring device); subsystem-only matches are dropped as too weak;
-3. injects up to four records (title, known cause, fix, first URL) into the
-   analysis prompt, explicitly marked **external reports — not evidence**.
-   The model may use them to sharpen root cause/next steps, but every
-   `evidence.quote` must still come from this host's log or collected output.
+2. scores each candidate **for this problem** with configurable weights: base
+   match 5, exact fingerprint +1, same fault class +0.8, same subsystem +0.6,
+   token similarity ×1, log line +0.3, device/error codes +0.2, known fix
+   pointer +1, fixed tracker bug +0.8, patch +0.6, tracker report +0.4,
+   recency up to +0.3. Scores are transient — the next diagnosis scores anew;
+3. injects the top `top_matches` records (default 10; title, known cause, fix,
+   first URL) into the analysis prompt, explicitly marked **external reports —
+   not evidence**. The model may use them to sharpen root cause/next steps,
+   but every `evidence.quote` must still come from this host's log or
+   collected output;
+4. lazily distills un-extracted top matches: fetch the original lore thread /
+   Bugzilla comment / Launchpad / GitLab issue by its stored pointer, run the
+   extractor, and cache the result. At most `max_lazy_extract` records per
+   diagnosis; failures leave the record as an index-only lead.
 
 Each suspicious segment is classified separately, so a firmware block cannot
 be lost behind an earlier thermal signal, and generic buckets
@@ -236,9 +242,37 @@ no extracted cause/fix` and the report's Record column says `index only`. That
 is deliberately useful — even with no known answer, "someone else reported
 this on <platform>" is a corroboration lead and a place to look, never proof.
 
-Flags: `--known-issues-db PATH` (or `DMESG_AGENT_KNOWN_ISSUES_DB`) and
-`--no-known-issues`. With no store present the plugin is a no-op, so a fresh
-install behaves exactly as before.
+Flags: `--known-issues-db PATH` (or `DMESG_AGENT_KNOWN_ISSUES_DB`),
+`--no-known-issues`, and `--no-lazy-extract`. With no store present the plugin
+is a no-op, so a fresh install behaves exactly as before.
+
+Scoring, top-N and lazy extraction live in the config file (edit and rerun;
+no code change needed):
+
+```json
+"known_issues": {
+  "top_matches": 10,
+  "lazy_extract": true,
+  "max_lazy_extract": 10,
+  "weights": {
+    "base": 5.0,
+    "exact_fingerprint": 1.0,
+    "same_fault_class": 0.8,
+    "same_subsystem": 0.6,
+    "token_similarity": 1.0,
+    "log_line": 0.3,
+    "device_or_codes": 0.2,
+    "fix_pointer": 1.0,
+    "fixed_bug": 0.8,
+    "patch": 0.6,
+    "tracker_report": 0.4,
+    "recency": 0.3
+  }
+}
+```
+
+(`~/.config/dmesg-agent/config.json`; `learn`'s `--extract` still exists for
+pre-warming, but diagnosis-time lazy extraction is the default path.)
 
 ## Stage 5: scheduled ingestion
 

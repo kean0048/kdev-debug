@@ -24,8 +24,31 @@ DEFAULT_BASE_URL = "http://192.168.8.43:19527"
 FILE_KEYS = (
     "provider", "base_url", "model", "api_key", "api_style",
     "chat_path", "models_path", "max_tokens", "timeout", "temperature",
-    "extra_body",
+    "extra_body", "known_issues",
 )
+
+# Diagnosis-time match scoring. Every number is tunable in the config file:
+#   "known_issues": {"weights": {...}, "top_matches": 10, ...}
+DEFAULT_MATCH_WEIGHTS = {
+    "base": 5.0,
+    "exact_fingerprint": 1.0,
+    "same_fault_class": 0.8,
+    "same_subsystem": 0.6,
+    "token_similarity": 1.0,
+    "log_line": 0.3,
+    "device_or_codes": 0.2,
+    "fix_pointer": 1.0,
+    "fixed_bug": 0.8,
+    "patch": 0.6,
+    "tracker_report": 0.4,
+    "recency": 0.3,
+}
+DEFAULT_KNOWN_ISSUE_CONFIG = {
+    "top_matches": 10,
+    "lazy_extract": True,
+    "max_lazy_extract": 10,
+    "weights": DEFAULT_MATCH_WEIGHTS,
+}
 
 
 @dataclass
@@ -86,6 +109,38 @@ def unset_file_config(key: str) -> dict:
     data = read_file_config()
     data.pop(key, None)
     return _save_file_config(data)
+
+
+def load_known_issue_config() -> dict:
+    """Merged known-issue recall/lazy-extraction settings (file over defaults)."""
+    raw = read_file_config().get("known_issues")
+    config = {
+        "top_matches": DEFAULT_KNOWN_ISSUE_CONFIG["top_matches"],
+        "lazy_extract": DEFAULT_KNOWN_ISSUE_CONFIG["lazy_extract"],
+        "max_lazy_extract": DEFAULT_KNOWN_ISSUE_CONFIG["max_lazy_extract"],
+        "weights": dict(DEFAULT_MATCH_WEIGHTS),
+    }
+    if isinstance(raw, dict):
+        for key in ("top_matches", "max_lazy_extract"):
+            try:
+                value = int(raw.get(key, config[key]))
+            except (TypeError, ValueError):
+                continue
+            if value >= 0:
+                config[key] = value
+        if "lazy_extract" in raw:
+            config["lazy_extract"] = bool(raw["lazy_extract"])
+        weights = raw.get("weights")
+        if isinstance(weights, dict):
+            for key, value in weights.items():
+                if key in DEFAULT_MATCH_WEIGHTS:
+                    try:
+                        config["weights"][key] = float(value)
+                    except (TypeError, ValueError):
+                        pass
+    config["top_matches"] = max(1, config["top_matches"])
+    config["max_lazy_extract"] = max(0, config["max_lazy_extract"])
+    return config
 
 
 def use_provider(name: str, base_url: str | None = None, model: str | None = None,

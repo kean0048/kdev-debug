@@ -109,6 +109,23 @@ def test_fix_pointers_and_snippets_are_bounded(tmp_path):
     assert all(len(snippet) == 200 for snippet in row["log_snippets"])
 
 
+def test_dedup_backfills_source_date_status_and_fix_pointer(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    c = classify_text("nvme timeout", "[1.0] nvme nvme0: I/O 12 timeout")
+    assert store.upsert(**_mk(c, source_id="m1")) is True
+    row = store.get(1)
+    assert row["source_date"] == "" and row["status"] == "unknown"
+    # A cross-source duplicate of the same fingerprint enriches the old row.
+    assert store.upsert(source="bugzilla:test", source_id="b1", url="https://b/1",
+                        title="dup", classification=c, fix={"bug": "42"},
+                        status="fixed",
+                        source_date="2026-11-20T00:00:00+00:00") is False
+    row = store.get(1)
+    assert row["status"] == "fixed"
+    assert row["source_date"].startswith("2026-11-20")
+    assert row["fix"]["bug"] == "42"
+
+
 def test_watermark_cursor(tmp_path):
     store = KnownIssueStore(tmp_path / "ki.db")
     assert store.get_watermark("lore") == ""
@@ -432,6 +449,27 @@ def test_search_similarity_outranks_class_only(tmp_path):
                         limit=5)
     assert [hit["id"] for hit in hits] == [2, 1]
     assert hits[0]["similarity"] == 1.0
+
+
+def test_search_weights_are_configurable(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    class_only = Classification(
+        subsystems=["firmware"], fault_classes=["firmware"],
+        subsystem="firmware", fault_class="firmware", fingerprint="fp-a",
+        core={}, tokens=["alpha", "beta"], has_log=True)
+    similar = Classification(
+        subsystems=["firmware"], fault_classes=["unclassified"],
+        subsystem="firmware", fault_class="unclassified", fingerprint="fp-b",
+        core={}, tokens=["iwlwifi", "firmware", "ucode", "missing"],
+        has_log=True)
+    store.upsert(source="lore", source_id="a", url="u1", title="class only",
+                 classification=class_only)
+    store.upsert(source="lore", source_id="b", url="u2", title="similar",
+                 classification=similar)
+    hits = store.search(fault_classes=["firmware"], subsystems=["firmware"],
+                        tokens=["iwlwifi", "firmware", "ucode", "missing"],
+                        weights={"same_fault_class": 5.0}, limit=5)
+    assert [hit["id"] for hit in hits] == [1, 2]
 
 
 def test_search_ignores_generic_fault_classes(tmp_path):

@@ -1,8 +1,18 @@
 from types import SimpleNamespace
 
+import pytest
+
 from dmesg_agent.collectors.base import RawBundle
 from dmesg_agent.knownissues import KnownIssueStore, classify_text
 from dmesg_agent.prompts import build_messages
+
+
+@pytest.fixture(autouse=True)
+def _known_issue_config(monkeypatch):
+    from dmesg_agent.plugins import context_known_issues as mod
+    monkeypatch.setattr(mod, "load_known_issue_config", lambda: {
+        "top_matches": 10, "lazy_extract": True, "max_lazy_extract": 10,
+        "weights": {}})
 
 LOG = "[456.789] nvme nvme0: I/O 12 QID 1 timeout, reset controller"
 
@@ -24,7 +34,8 @@ def _store_with_issue(tmp_path):
 
 def _ctx(db, **over):
     ctx = SimpleNamespace(
-        args=SimpleNamespace(known_issues_db=str(db), no_known_issues=False),
+        args=SimpleNamespace(known_issues_db=str(db), no_known_issues=False,
+                            no_lazy_extract=True),
         blocks=[SimpleNamespace(start=1, end=1, names=["nvme"])],
         lines=[LOG],
         known_issues_text="",
@@ -57,7 +68,8 @@ def test_known_issue_lookup_noop_without_store_or_when_disabled(tmp_path):
     assert missing.known_issues_meta["status"] == "no-store"
     db = _store_with_issue(tmp_path)
     ctx = _ctx(db, args=SimpleNamespace(known_issues_db=str(db),
-                                        no_known_issues=True))
+                                        no_known_issues=True,
+                                        no_lazy_extract=True))
     known_issues(ctx)
     assert ctx.known_issues_text == ""
     assert ctx.known_issues == []
@@ -117,6 +129,30 @@ def test_unextracted_record_is_still_recalled_as_a_lead(tmp_path):
     known_issues(ctx)
     assert ctx.known_issues and ctx.known_issues[0]["extracted"] == 0
     assert "report only" in ctx.known_issues_text
+
+
+def test_lazy_extraction_distills_unextracted_match(tmp_path, monkeypatch):
+    from dmesg_agent.plugins import context_known_issues as mod
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    store.upsert(source="lore", source_id="m1", url="https://lore/1",
+                 title="nvme: report of the same timeout",
+                 classification=classify_text("nvme timeout", LOG))
+    store.close()
+    ctx = _ctx(db, args=SimpleNamespace(
+        known_issues_db=str(db), no_known_issues=False,
+        no_lazy_extract=False, provider=None, base_url=None,
+        model=None, api_key=None))
+    monkeypatch.setattr(mod, "fetch_source", lambda row: ("src title", LOG))
+    monkeypatch.setattr(mod, "extract_issue", lambda client, title, body: {
+        "symptom": "sym", "root_cause": "lazy cause",
+        "fix": {"commit": "abc1234"}, "log_snippets": [], "confidence": 0.9})
+    monkeypatch.setattr(mod, "Client",
+                        lambda cfg: SimpleNamespace(last_model="test"))
+    monkeypatch.setattr(mod, "load_config", lambda **kw: object())
+    mod.known_issues(ctx)
+    assert ctx.known_issues[0]["extracted"] == 1
+    assert "lazy cause" in ctx.known_issues_text
 
 
 def test_known_issues_prompt_block_is_marked_not_evidence():

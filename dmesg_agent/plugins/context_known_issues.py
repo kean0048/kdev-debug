@@ -1,10 +1,10 @@
 """Context plugin: recall community known issues for this diagnosis (stage 4).
 
-The store is the distilled lore / bug-tracker index built by `dmesg-agent
-learn`. Each suspicious block is classified on its own and matched separately,
-so a firmware block cannot be lost behind an earlier thermal signal. Matches are
-injected as clearly-marked external context — never as evidence and never as
-instructions. Degrades to a no-op when the store is absent.
+Every suspicious block is classified and scored separately against the store;
+the top matches are injected as clearly-marked external context — never as
+evidence, never as instructions. Un-extracted high-scoring matches are fetched
+from their original source and distilled on demand (lazy extraction), then
+cached, so each diagnosis only pays for the records it actually needs.
 
 A post hook attaches the recall trace (store, matches, model usage) to the
 result so the report can show whether the community store affected the
@@ -16,12 +16,81 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from ..config import load_config, load_known_issue_config
+from ..extractor import extract_issue
 from ..knownissues import KnownIssueStore, classify_text, default_store_path
+from ..llm import Client
 from ..prompts import render_known_issues
+from ..source_fetch import fetch_source
 from . import register
 
 _MAX_BLOCK_CHARS = 20_000
-_MAX_MATCHES = 4
+
+
+def _reload(store, matches: list[dict]) -> list[dict]:
+    """Re-read rows after lazy extraction, keeping match metadata."""
+    out: list[dict] = []
+    for match in matches:
+        fresh = store.get(match["id"])
+        if fresh:
+            for key in ("block", "score", "match", "similarity"):
+                if key in match:
+                    fresh[key] = match[key]
+            out.append(fresh)
+        else:
+            out.append(match)
+    return out
+
+
+def _lazy_extract(ctx, store, matches: list[dict], cfg: dict) -> list[dict]:
+    """Fetch + extract unextracted top matches on demand; cache in the store."""
+    if not cfg.get("lazy_extract") or getattr(ctx.args, "no_lazy_extract", False):
+        return matches
+    limit = int(cfg.get("max_lazy_extract", 0))
+    targets = [m for m in matches if not m.get("extracted")][:max(0, limit)]
+    if not targets:
+        return matches
+    try:
+        client = Client(load_config(
+            provider=getattr(ctx.args, "provider", None),
+            base_url=getattr(ctx.args, "base_url", None),
+            model=getattr(ctx.args, "model", None),
+            api_key=getattr(ctx.args, "api_key", None)))
+    except Exception as e:
+        print(f"warning: lazy extraction unavailable ({e})", file=sys.stderr)
+        return matches
+    done = 0
+    for match in targets:
+        source = fetch_source(match)
+        if not source:
+            continue
+        title, body = source
+        try:
+            data = extract_issue(client, title, body)
+        except Exception as e:
+            print(f"warning: lazy extraction failed for #{match['id']} "
+                  f"({type(e).__name__}: {e}); continuing", file=sys.stderr)
+            break
+        if not data:
+            continue
+        fix = dict(data.get("fix") or {})
+        for key in ("bug", "url"):
+            if (match.get("fix") or {}).get(key) and not fix.get(key):
+                fix[key] = match["fix"][key]
+        store.set_extraction(
+            match["id"], symptom=data.get("symptom", ""),
+            root_cause=data.get("root_cause", ""), fix=fix,
+            log_snippets=data.get("log_snippets") or [],
+            confidence=data.get("confidence", 0.0),
+            model=getattr(client, "last_model", None) or "")
+        done += 1
+        print(f"  lazy-extract: #{match['id']} "
+              f"{str(match.get('title', ''))[:60]}", file=sys.stderr, flush=True)
+    if done:
+        print(f"  lazy extraction: {done}/{len(targets)} record(s) distilled",
+              file=sys.stderr, flush=True)
+        return _reload(store, matches)
+    return matches
 
 
 @register("context", order=30,
@@ -34,6 +103,9 @@ def known_issues(ctx) -> None:
     if not Path(db).exists():
         ctx.known_issues_meta = {"status": "no-store", "store": str(db)}
         return
+    cfg = load_known_issue_config()
+    top_n = int(cfg.get("top_matches", 10))
+    weights = cfg.get("weights") or None
     try:
         with KnownIssueStore(db) as store:
             total = store.count()
@@ -43,23 +115,29 @@ def known_issues(ctx) -> None:
                 if not text.strip():
                     continue
                 cls = classify_text("", text[:_MAX_BLOCK_CHARS])
+                core = cls.core or {}
                 for match in store.search(
                         fingerprint=cls.fingerprint,
                         fault_classes=cls.fault_classes,
                         subsystems=cls.subsystems, tokens=cls.tokens,
-                        limit=_MAX_MATCHES):
+                        weights=weights, has_log=cls.has_log,
+                        has_dev=bool(core.get("dev")),
+                        has_codes=bool(core.get("codes")),
+                        limit=top_n):
                     match = dict(match)
                     match["block"] = f"L{block.start}-{block.end}"
                     prev = best.get(match["id"])
                     if prev is None or match["score"] > prev["score"]:
                         best[match["id"]] = match
+            matches = sorted(best.values(),
+                             key=lambda m: (m["score"], m["id"]),
+                             reverse=True)[:top_n]
+            matches = _lazy_extract(ctx, store, matches, cfg)
     except Exception as e:  # a recall failure must not break diagnosis
         ctx.known_issues_meta = {"status": "error", "store": str(db),
                                  "error": f"{type(e).__name__}: {e}"}
         print(f"warning: known-issue recall failed ({e})", file=sys.stderr)
         return
-    matches = sorted(best.values(), key=lambda m: (m["score"], m["id"]),
-                     reverse=True)[:_MAX_MATCHES]
     ctx.known_issues = matches
     ctx.known_issues_meta = {
         "status": "matched" if matches else "no-match",

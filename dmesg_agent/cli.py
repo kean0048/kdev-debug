@@ -104,6 +104,8 @@ def build_parser() -> argparse.ArgumentParser:
                         "or DMESG_AGENT_KNOWN_ISSUES_DB)")
     p.add_argument("--no-known-issues", action="store_true",
                    help="skip community known-issue recall in the analysis prompt")
+    p.add_argument("--no-lazy-extract", action="store_true",
+                   help="do not fetch/extract unextracted known issues on demand")
     p.add_argument("--host-id", metavar="ID",
                    help="host identity for the case library (default: the analyzed machine's "
                         "machine-id; file mode falls back to the log path)")

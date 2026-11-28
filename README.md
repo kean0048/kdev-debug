@@ -160,6 +160,7 @@ Pipeline switches:
 | `--knowledge-db PATH` | case-library SQLite path (or env `DMESG_AGENT_KNOWLEDGE_DB`) |
 | `--known-issues-db PATH` | community known-issue store for diagnosis-time recall (or env `DMESG_AGENT_KNOWN_ISSUES_DB`) |
 | `--no-known-issues` | skip community known-issue recall in the analysis prompt |
+| `--no-lazy-extract` | do not fetch/extract unextracted top matches during diagnosis |
 | `--host-id ID` | host identity for the case library (default: machine-id on live/SSH; hostname parsed from journalctl lines for `--file`; the file name is a warned last resort) |
 | `--kmatch-threshold F` | similar-case recall threshold (default 0.65) |
 
@@ -567,19 +568,41 @@ generic signature. Patch-series versions (v1/v2/v3 + `Re:`) and cross-source
 duplicates merge into one record with multiple URLs. See `docs/LEARN.md`.
 
 **Diagnosis-time recall** (stage 4): the `known_issues` context plugin
-classifies each selected log block with the same rules, ranks matches (exact
-fingerprint dominates; token similarity and same specific fault class rank
-next; subsystem-only matches are dropped) and injects up to four records into
-the analysis prompt, explicitly marked as
-external reports — never as evidence. Select a store with
-`--known-issues-db` / `DMESG_AGENT_KNOWN_ISSUES_DB`; disable with
-`--no-known-issues`. The report's **Appendix: community known-issue recall**
-lists every injected match (match reason, source segment, upstream link) and
-the model's `known_issue_usage` verdict (applied / considered / rejected);
-zero matches — or a missing store — are stated explicitly, so you can tell
-whether the community store influenced a diagnosis. Report-only records
-(`Record: index only`) are still injected and treated as corroboration leads —
-"someone else saw this" — even when no cause/fix has been extracted.
+classifies each selected log block with the same rules and scores every
+candidate **for this problem** with weights from the config file (base match
+5, exact fingerprint +1, same fault class +0.8, same subsystem +0.6, token
+similarity ×1, log/device evidence, known fix pointer +1, fixed bug +0.8,
+patch +0.6, tracker report +0.4, recency up to +0.3). It injects the top
+`top_matches` (default 10) into the analysis prompt, explicitly marked as
+external reports — never as evidence. Scores are transient: the next
+diagnosis scores anew. Un-extracted top matches are lazily fetched from their
+original lore thread / tracker and distilled, then cached (`max_lazy_extract`
+per diagnosis); failures leave the index-only link. Select a store with
+`--known-issues-db` / `DMESG_AGENT_KNOWN_ISSUES_DB`; disable recall with
+`--no-known-issues`, lazy extraction with `--no-lazy-extract`. The report's
+**Appendix: community known-issue recall** lists every injected match (match
+reason, source segment, upstream link) and the model's `known_issue_usage`
+verdict (applied / considered / rejected); zero matches — or a missing store —
+are stated explicitly, so you can tell whether the community store influenced
+a diagnosis. Report-only records (`Record: index only`) are still injected and
+treated as corroboration leads — "someone else saw this" — even when no
+cause/fix has been extracted.
+
+Weights and lazy-extraction limits are in `~/.config/dmesg-agent/config.json`:
+
+```json
+"known_issues": {
+  "top_matches": 10,
+  "lazy_extract": true,
+  "max_lazy_extract": 10,
+  "weights": {
+    "base": 5.0, "exact_fingerprint": 1.0, "same_fault_class": 0.8,
+    "same_subsystem": 0.6, "token_similarity": 1.0, "log_line": 0.3,
+    "device_or_codes": 0.2, "fix_pointer": 1.0, "fixed_bug": 0.8,
+    "patch": 0.6, "tracker_report": 0.4, "recency": 0.3
+  }
+}
+```
 
 `learn` (no source needed; `--auto` is kept as a compatible alias) walks the
 built-in catalog (`dmesg_agent/ingest_catalog.py`) instead of requiring

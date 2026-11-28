@@ -162,7 +162,7 @@ def render_history(history: dict | None, max_chars: int = 2_000) -> str:
     return text
 
 
-def render_known_issues(matches: list[dict], max_chars: int = 1_800) -> str:
+def render_known_issues(matches: list[dict], max_chars: int = 4_000) -> str:
     """Render known-issue matches as external context (token-bounded)."""
     parts: list[str] = []
     for m in matches:

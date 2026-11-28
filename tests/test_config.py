@@ -10,6 +10,31 @@ def _isolate(tmp_path, monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+def test_known_issue_config_merges_and_preserves(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    path = cfg_mod.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
+        "provider": "local",
+        "known_issues": {
+            "top_matches": 7,
+            "lazy_extract": False,
+            "weights": {"exact_fingerprint": 2.5, "unknown": 9},
+        },
+    }))
+    config = cfg_mod.load_known_issue_config()
+    assert config["top_matches"] == 7
+    assert config["lazy_extract"] is False
+    assert config["weights"]["exact_fingerprint"] == 2.5
+    assert config["weights"]["base"] == cfg_mod.DEFAULT_MATCH_WEIGHTS["base"]
+    assert "unknown" not in config["weights"]
+    # Saving an unrelated setting must not drop the known_issues section.
+    cfg_mod.set_file_config("model", "m")
+    data = json.loads(path.read_text())
+    assert data["known_issues"]["top_matches"] == 7
+    assert data["provider"] == "local"
+
+
 def test_file_config_roundtrip(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     cfg_mod.set_file_config("base_url", "http://10.0.0.9:8080")

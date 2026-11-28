@@ -520,10 +520,13 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
         if issue["source"].startswith(("bugzilla:", "gitlab:")) \
                 or issue["source"] == "launchpad":
             fix["bug"] = str(issue["source_id"])
+        status = ("fixed" if _FIXED_BUG_RE.search(issue.get("body") or "")
+                  else "unknown")
         created = store.upsert(
             source=issue["source"], source_id=issue["source_id"], url=issue["url"],
             title=issue["title"], classification=cls,
-            fix=fix, series_key=series_key_for(issue["title"]))
+            fix=fix, series_key=series_key_for(issue["title"]),
+            source_date=issue.get("date", ""), status=status)
         new += 1 if created else 0
         dedup += 0 if created else 1
         if pending_extractions is not None and client is not None:

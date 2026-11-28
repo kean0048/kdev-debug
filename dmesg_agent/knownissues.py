@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .config import DEFAULT_MATCH_WEIGHTS
 from .knowledge import evidence_fingerprint
 from .paths import data_dir
 from .playbooks import SIGNATURE_TO_SUBSYSTEM, subsystems_from_text
@@ -209,6 +210,7 @@ CREATE TABLE IF NOT EXISTS known_issues (
   extracted INTEGER NOT NULL DEFAULT 0,
   extracted_at TEXT NOT NULL DEFAULT '',
   extraction_model TEXT NOT NULL DEFAULT '',
+  source_date TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'unknown',
   ingested_at TEXT NOT NULL,
   UNIQUE(source, source_id)
@@ -245,6 +247,7 @@ class KnownIssueStore:
             "extracted": "INTEGER NOT NULL DEFAULT 0",
             "extracted_at": "TEXT NOT NULL DEFAULT ''",
             "extraction_model": "TEXT NOT NULL DEFAULT ''",
+            "source_date": "TEXT NOT NULL DEFAULT ''",
         }
         for name, ddl in migrations.items():
             if name not in cols:  # migrate an earlier stage-1 DB
@@ -271,7 +274,8 @@ class KnownIssueStore:
     def upsert(self, *, source: str, source_id: str, url: str, title: str,
                classification: Classification, root_cause: str = "",
                fix: dict | None = None, confidence: float = 0.0,
-               status: str = "unknown", series_key: str = "") -> bool:
+               status: str = "unknown", series_key: str = "",
+               source_date: str = "") -> bool:
         """Insert or dedupe. Returns True when a NEW row was created.
 
         Dedup rules, in order: (source, source_id) idempotency; the same
@@ -289,25 +293,46 @@ class KnownIssueStore:
         dup = None
         if series_key:
             dup = self._conn.execute(
-                "SELECT id, urls_json FROM known_issues WHERE series_key=? LIMIT 1",
+                "SELECT id, urls_json, source_date, status, fix_json "
+                "FROM known_issues WHERE series_key=? LIMIT 1",
                 (series_key,)).fetchone()
         if dup is None:
             dup = self._conn.execute(
-                "SELECT id, urls_json FROM known_issues WHERE fingerprint=? LIMIT 1",
+                "SELECT id, urls_json, source_date, status, fix_json "
+                "FROM known_issues WHERE fingerprint=? LIMIT 1",
                 (classification.fingerprint,)).fetchone()
         if dup is not None:
+            updates: dict = {}
             urls = json.loads(dup["urls_json"])
             if url and url not in urls:
                 urls.append(url)
-                self._conn.execute("UPDATE known_issues SET urls_json=? WHERE id=?",
-                                   (json.dumps(urls, ensure_ascii=False), dup["id"]))
+                updates["urls_json"] = json.dumps(urls, ensure_ascii=False)
+            # Backfill metadata on an existing record (a crawl re-encounter
+            # can enrich a row created before source_date/status existed).
+            if source_date and not dup["source_date"]:
+                updates["source_date"] = str(source_date)[:40]
+            if status == "fixed" and dup["status"] != "fixed":
+                updates["status"] = "fixed"
+            existing_fix = json.loads(dup["fix_json"])
+            changed_fix = False
+            for key in ("bug", "url"):
+                if fix.get(key) and not existing_fix.get(key):
+                    existing_fix[key] = fix[key]
+                    changed_fix = True
+            if changed_fix:
+                updates["fix_json"] = json.dumps(existing_fix, ensure_ascii=False)
+            if updates:
+                sets = ", ".join(f"{key}=?" for key in updates)
+                self._conn.execute(
+                    f"UPDATE known_issues SET {sets} WHERE id=?",
+                    (*updates.values(), dup["id"]))
                 self._conn.commit()
             return False
         self._conn.execute(
             "INSERT INTO known_issues(source, source_id, series_key, urls_json, "
             "subsystem, fault_class, fingerprint, core_json, tokens_json, title, "
-            "root_cause, fix_json, confidence, status, ingested_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "root_cause, fix_json, confidence, source_date, status, ingested_at) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source, source_id, series_key,
              json.dumps([url] if url else [], ensure_ascii=False),
              classification.subsystem, classification.fault_class,
@@ -315,7 +340,7 @@ class KnownIssueStore:
              json.dumps(classification.core, ensure_ascii=False),
              json.dumps(classification.tokens, ensure_ascii=False),
              title, root_cause, json.dumps(fix, ensure_ascii=False),
-             float(confidence), status, _now()))
+             float(confidence), str(source_date or "")[:40], status, _now()))
         self._conn.commit()
         return True
 
@@ -340,7 +365,7 @@ class KnownIssueStore:
              limit: int = 100) -> list[dict]:
         sql = ("SELECT id, source, source_id, urls_json, subsystem, fault_class, "
                "fingerprint, title, symptom, root_cause, fix_json, confidence, "
-               "extracted, status, ingested_at FROM known_issues")
+               "extracted, source_date, status, ingested_at FROM known_issues")
         clauses, params = [], []
         if subsystem:
             clauses.append("subsystem=?")
@@ -380,15 +405,25 @@ class KnownIssueStore:
         return self._row_dict(row) if row else None
 
     def search(self, *, fingerprint: str = "", fault_classes=None,
-               subsystems=None, tokens=None, limit: int = 5) -> list[dict]:
-        """Recall known issues for a live diagnosis.
+               subsystems=None, tokens=None, limit: int = 5,
+               weights: dict | None = None, has_log: bool = False,
+               has_dev: bool = False, has_codes: bool = False) -> list[dict]:
+        """Recall known issues for a live diagnosis, scored for THIS problem.
 
-        Ranking is structural, not probabilistic: an exact fingerprint
-        dominates; token Jaccard similarity and a shared specific fault class
-        then rank candidates (similarity can outrank a class-only match, e.g.
-        the same missing-firmware symptom on a neighbouring device). A bare
-        subsystem match is dropped — too weak to present as a known issue.
+        Every candidate starts at `base`; weights from the config file add
+        match evidence (exact fingerprint / class / subsystem / token
+        similarity / log line / device or error codes) and record quality
+        (known fix pointer / fixed tracker bug / patch / tracker report /
+        recency). The score is transient: the next diagnosis scores anew.
         """
+        w = dict(DEFAULT_MATCH_WEIGHTS)
+        if weights:
+            for key, value in weights.items():
+                if key in w:
+                    try:
+                        w[key] = float(value)
+                    except (TypeError, ValueError):
+                        pass
         # Generic triage buckets (warning/fault/driver/…) are not a real
         # similarity signal; matching on them would inject unrelated issues.
         q_classes = {str(x) for x in (fault_classes or ())
@@ -396,39 +431,76 @@ class KnownIssueStore:
         q_subs = {str(x) for x in (subsystems or ())
                   if x and x != "unclassified"}
         q_tokens = {str(t).lower() for t in (tokens or ()) if t}
+        now_year = datetime.now(timezone.utc).year
         rows = self._conn.execute(
             "SELECT id, source, source_id, urls_json, subsystem, fault_class, "
             "fingerprint, tokens_json, title, symptom, root_cause, fix_json, "
-            "confidence, log_snippets_json, extracted, status "
-            "FROM known_issues ORDER BY id DESC").fetchall()
+            "confidence, log_snippets_json, extracted, source_date, status, "
+            "ingested_at FROM known_issues ORDER BY id DESC").fetchall()
         out: list[dict] = []
         for row in rows:
             row_tokens = set(json.loads(row["tokens_json"]))
             sim = (len(q_tokens & row_tokens) / len(q_tokens | row_tokens)
                    if q_tokens and row_tokens else 0.0)
-            score = 0
-            why: list[str] = []
-            if fingerprint and row["fingerprint"] == fingerprint:
-                score += 100
-                why.append("exact fingerprint")
-            if row["fault_class"] in q_classes:
-                score += 20
-                why.append(f"same fault class ({row['fault_class']})")
-            if row["subsystem"] in q_subs:
-                score += 5
-                why.append("same subsystem")
-            if sim >= 0.20:
-                score += round(sim * 60)
-                why.append(f"token similarity {sim:.2f}")
-            if score <= 10:  # subsystem-only is too weak to act on
+            exact = bool(fingerprint) and row["fingerprint"] == fingerprint
+            same_class = row["fault_class"] in q_classes
+            same_sub = row["subsystem"] in q_subs
+            # A bare subsystem overlap is too weak, but with some token
+            # overlap it is still a plausible lead.
+            if not (exact or same_class or sim >= 0.20
+                    or (same_sub and sim >= 0.15)):
                 continue
+            score = w["base"]
+            why: list[str] = []
+            if exact:
+                score += w["exact_fingerprint"]
+                why.append("exact fingerprint")
+            if same_class:
+                score += w["same_fault_class"]
+                why.append(f"same fault class ({row['fault_class']})")
+            if same_sub:
+                score += w["same_subsystem"]
+                why.append("same subsystem")
+            if sim > 0:
+                score += w["token_similarity"] * sim
+                why.append(f"token similarity {sim:.2f}")
+            if has_log:
+                score += w["log_line"]
+                why.append("log evidence")
+            if has_dev or has_codes:
+                score += w["device_or_codes"]
+                why.append("device/error-code evidence")
+            fix = json.loads(row["fix_json"])
+            if fix.get("commit"):
+                score += w["fix_pointer"]
+                why.append("known fix commit")
+            if row["status"] == "fixed":
+                score += w["fixed_bug"]
+                why.append("fixed tracker bug")
+            title_lower = str(row["title"]).lower().lstrip()
+            if title_lower.startswith(("[patch", "re: [patch")):
+                score += w["patch"]
+                why.append("patch")
+            source = str(row["source"])
+            if source.startswith(("bugzilla:", "gitlab:")) or source == "launchpad":
+                score += w["tracker_report"]
+                why.append("tracker report")
+            date_text = row["source_date"]
+            try:
+                age = max(0, now_year - datetime.fromisoformat(date_text).year)
+                freshness = max(0.0, 1.0 - age / 5.0)
+            except (TypeError, ValueError):
+                freshness = 0.0
+            if freshness > 0:
+                score += w["recency"] * freshness
+                why.append("recent")
             d = dict(row)
             d["urls"] = json.loads(d.pop("urls_json"))
             d["tokens"] = json.loads(d.pop("tokens_json"))
             d["fix"] = json.loads(d.pop("fix_json"))
             d["log_snippets"] = json.loads(d.pop("log_snippets_json"))
             d["similarity"] = round(sim, 3)
-            d["score"] = score
+            d["score"] = round(score, 3)
             d["match"] = ", ".join(why)
             out.append(d)
         out.sort(key=lambda d: (d["score"], d["id"]), reverse=True)
