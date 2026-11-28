@@ -114,6 +114,37 @@ def test_auto_splits_oversized_year_by_month(monkeypatch, tmp_path):
     assert KnownIssueStore(db).count() == 1
 
 
+def test_extract_score_prefers_pointers_and_evidence():
+    from dmesg_agent.plugins.learn import _extract_score
+
+    class Cls:
+        has_log = True
+        core = {"dev": ["nvme0"], "codes": ["errno=2"]}
+
+    date = "2026-11-01T00:00:00+00:00"
+    fix = {"title": "nvme: fix timeout", "body": "Fixes: abc1234",
+           "source": "lore", "date": date}
+    patch = {"title": "[PATCH] nvme: cleanup", "body": "",
+             "source": "lore", "date": date}
+    tracker = {"title": "nvme timeout", "body": "Status: NEW",
+               "source": "bugzilla:test", "date": date}
+    assert _extract_score(fix, Cls()) > _extract_score(patch, Cls())
+    assert _extract_score(patch, Cls()) > _extract_score(tracker, Cls())
+    assert _extract_score(patch, Cls()) > _extract_score(patch, None)
+
+
+def test_extraction_heap_keeps_top_k():
+    from dmesg_agent.plugins.learn import _offer_extraction
+    heap = []
+    for i in range(5):
+        _offer_extraction(heap, 3, (float(i), 0.0, i, {"id": i}))
+    assert sorted(entry[0] for entry in heap) == [2.0, 3.0, 4.0]
+    _offer_extraction(heap, 3, (10.0, 0.0, 10, {"id": 10}))
+    assert len(heap) == 3
+    assert any(entry[0] == 10.0 for entry in heap)
+    assert min(entry[0] for entry in heap) == 3.0
+
+
 def test_extraction_quota_is_global_not_first_batch(monkeypatch, tmp_path):
     from dmesg_agent.plugins import learn as learn_mod
     first = tmp_path / "first.mbox"

@@ -12,6 +12,7 @@ import argparse
 import calendar
 import email
 import gzip
+import heapq
 import json
 import mailbox
 import os
@@ -366,36 +367,47 @@ def _maybe_extract(store, issue: dict, client, args, state: dict) -> None:
     _extract_row(store, row, issue["title"], issue["body"], client, args, state)
 
 
-def _queue_extraction(store, issue: dict, pending: list[dict],
-                      queued_rows: set[int]) -> None:
-    """Remember a candidate for the run-level, globally sorted extraction."""
+def _extract_queue_limit(args) -> int:
+    if not args.max_extract:
+        return _EXTRACT_QUEUE_MAX
+    # Keep a margin above the cap so failed/unusable extractions can be
+    # backfilled from the next-best candidates.
+    return max(1, min(_EXTRACT_QUEUE_MAX, args.max_extract * 2))
+
+
+def _queue_extraction(store, issue: dict, cls, pending: list,
+                      queued_rows: set[int], limit: int) -> None:
+    """Score a candidate and keep only the current top-K in a min-heap."""
     key = series_key_for(issue["title"])
     row = (store.get_by_source_id(issue["source"], issue["source_id"])
            or store.get_by_series_key(key))
     if row is None or row.get("extracted") or row["id"] in queued_rows:
         return
     queued_rows.add(row["id"])
-    pending.append({
-        "priority": _extract_priority(issue),
-        "seq": len(queued_rows),
+    try:
+        recency = datetime.fromisoformat(str(issue.get("date") or "")).timestamp()
+    except (TypeError, ValueError):
+        recency = 0.0
+    item = {
         "row_id": row["id"],
         "title": issue["title"],
         "body": compact_message(issue["title"], issue["body"]),
-    })
-    if len(pending) > _EXTRACT_QUEUE_MAX:
-        pending.sort(key=lambda item: (-item["priority"], item["seq"]))
-        del pending[_EXTRACT_QUEUE_MAX:]
+    }
+    _offer_extraction(pending, limit,
+                      (_extract_score(issue, cls), recency,
+                       len(queued_rows), item))
 
 
-def _flush_extractions(store, pending: list[dict], client, args,
+def _flush_extractions(store, pending: list, client, args,
                        state: dict) -> None:
-    """Extract queued candidates in global priority order, under the cap."""
+    """Extract the top-K candidates in global score order, under the cap."""
     if client is None or not pending:
         return
-    pending.sort(key=lambda item: (-item["priority"], item["seq"]))
-    print(f"extraction phase: {len(pending)} queued candidate(s), "
+    entries = sorted(pending, key=lambda entry: (entry[0], entry[1], entry[2]),
+                     reverse=True)
+    print(f"extraction phase: {len(entries)} queued candidate(s), "
           f"cap {args.max_extract or '∞'}", file=sys.stderr, flush=True)
-    for item in pending:
+    for score, recency, seq, item in entries:
         if state["disabled"]:
             break
         if args.max_extract and state["attempts"] >= args.max_extract:
@@ -411,30 +423,69 @@ _COMMIT_RE = re.compile(r"\bcommit [0-9a-f]{7,40}\b", re.I)
 _FIXED_BUG_RE = re.compile(r"(?im)^\s*Status:[^\n]*\bFIXED\b")
 
 
-def _extract_priority(issue: dict) -> int:
-    """Fix-bearing mail is extracted first when --max-extract is limited.
+def _extract_score(issue: dict, cls=None) -> float:
+    """Deterministic value of a candidate for the scarce extraction budget.
 
-    3 = explicit Fixes:/commit pointer; 2 = fixed tracker bug or a patch;
-    1 = other tracker report (at least a bug id/URL to look at); 0 = chatter.
+    Base tier: explicit Fixes:/commit pointer (100) > fixed tracker bug (80)
+    > patch (70) > other tracker report (40) > chatter (10). Bonuses: a
+    concrete log line (+8), device/error codes (+4 each), recency (up to +10).
+    The score only ranks; it is never shown as a probability.
     """
     title = str(issue.get("title") or "")
     text = f"{title}\n{issue.get('body') or ''}"
     if _FIXES_RE.search(text) or _COMMIT_RE.search(text):
-        return 3
-    if _FIXED_BUG_RE.search(text):
-        return 2
-    if title.lower().lstrip().startswith(("[patch", "re: [patch")):
-        return 2
-    if issue.get("source", "").startswith(("bugzilla:", "gitlab:")) \
+        score = 100.0
+    elif _FIXED_BUG_RE.search(text):
+        score = 80.0
+    elif title.lower().lstrip().startswith(("[patch", "re: [patch")):
+        score = 70.0
+    elif issue.get("source", "").startswith(("bugzilla:", "gitlab:")) \
             or issue.get("source") == "launchpad":
+        score = 40.0
+    else:
+        score = 10.0
+    if cls is not None:
+        if getattr(cls, "has_log", False):
+            score += 8
+        core = getattr(cls, "core", None) or {}
+        if core.get("dev"):
+            score += 4
+        if core.get("codes"):
+            score += 4
+    try:
+        year = datetime.fromisoformat(str(issue.get("date") or "")).year
+        age = max(0, datetime.now(timezone.utc).year - year)
+        score += max(0.0, 10.0 - 2.0 * age)
+    except (TypeError, ValueError):
+        pass
+    return score
+
+
+def _extract_priority(issue: dict) -> int:
+    """Coarse tier (kept for ingestion ordering / compatibility)."""
+    score = _extract_score(issue)
+    if score >= 100:
+        return 3
+    if score >= 70:
+        return 2
+    if score >= 40:
         return 1
     return 0
 
 
+def _offer_extraction(heap: list, limit: int, entry: tuple) -> None:
+    """Keep the best `limit` candidates in a min-heap keyed by score/recency."""
+    if len(heap) < limit:
+        heapq.heappush(heap, entry)
+    elif entry > heap[0]:
+        heapq.heapreplace(heap, entry)
+
+
 def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             client=None, state: dict | None = None,
-            pending_extractions: list[dict] | None = None,
-            queued_rows: set[int] | None = None) -> dict:
+            pending_extractions: list | None = None,
+            queued_rows: set[int] | None = None,
+            extract_queue_limit: int = _EXTRACT_QUEUE_MAX) -> dict:
     since = datetime.fromisoformat(args.since) if args.since else None
     state = state or {"extracted": 0, "attempts": 0, "disabled": False}
     queued_rows = queued_rows if queued_rows is not None else set()
@@ -451,7 +502,8 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             break
         if issue["source_id"] in seen:
             if pending_extractions is not None and client is not None:
-                _queue_extraction(store, issue, pending_extractions, queued_rows)
+                _queue_extraction(store, issue, None, pending_extractions,
+                                  queued_rows, extract_queue_limit)
             else:
                 _maybe_extract(store, issue, client, args, state)
             continue
@@ -475,7 +527,8 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
         new += 1 if created else 0
         dedup += 0 if created else 1
         if pending_extractions is not None and client is not None:
-            _queue_extraction(store, issue, pending_extractions, queued_rows)
+            _queue_extraction(store, issue, cls, pending_extractions,
+                              queued_rows, extract_queue_limit)
         else:
             _maybe_extract(store, issue, client, args, state)
         if args.verbose:
@@ -510,6 +563,7 @@ def learn(argv: list[str]) -> int:
     failed = False
     client = None
     state = {"extracted": 0, "attempts": 0, "disabled": False}
+    extract_queue_limit = _extract_queue_limit(args)
 
     def tracker_progress(message: str) -> None:
         print(f"  {message}", file=sys.stderr, flush=True)
@@ -522,7 +576,7 @@ def learn(argv: list[str]) -> int:
     try:
         while True:
             total = {"new": 0, "dedup": 0, "filtered": 0}
-            pending_extractions: list[dict] = []
+            pending_extractions: list = []
             queued_rows: set[int] = set()
 
             def accumulate(issues: list[dict]) -> dict:
@@ -530,7 +584,8 @@ def learn(argv: list[str]) -> int:
                     store, issues, args, seen, client=client, state=state,
                     pending_extractions=(pending_extractions
                                          if args.extract else None),
-                    queued_rows=queued_rows)
+                    queued_rows=queued_rows,
+                    extract_queue_limit=extract_queue_limit)
                 total["new"] += res["new"]
                 total["dedup"] += res["dedup"]
                 total["filtered"] += res["filtered"]

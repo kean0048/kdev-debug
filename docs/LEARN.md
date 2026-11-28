@@ -104,17 +104,20 @@ dmesg-agent learn --refresh            # re-check recently completed items now
   re-check. New catalog entries and new years are pending automatically, and
   catalog changes cannot restart already-finished items. A budget-limited
   pass simply leaves the remaining items pending.
-- Crawl and extraction are separate phases in one run: every source is
-  fetched and ingested first (advancing completion timestamps), and candidates
-  go into a bounded in-memory queue (compact text only — never written to the
-  DB). After the crawl the queue is sorted **globally** and extracted under
-  `--max-extract`: explicit `Fixes:`/commit pointers, then fixed tracker bugs
-  and patches, then other tracker reports. The first batch can no longer
-  consume the whole quota; a later batch's better fix can outrank it.
-  `--max-extract 0` extracts the whole queue.
-- Candidates beyond the queue bound (2000) or beyond the cap stay index-only;
-  a later refresh run re-encounters them. Repeated or `--loop` runs dedupe by
-  source id/fingerprint, so coverage accumulates without duplicate rows.
+- Crawl and extraction are separate phases in one run. Every matched issue is
+  scored deterministically as it is ingested: explicit `Fixes:`/commit
+  pointer 100, fixed tracker bug 80, patch 70, other tracker report 40,
+  chatter 10; plus a concrete log line (+8), device/error codes (+4 each) and
+  recency (up to +10). A **min-heap keeps the top-K candidates while scanning
+  continues** (K = 2 × `--max-extract`, up to 2000; margin for failed
+  extractions). A later, higher-scored match replaces the current lowest; the
+  first batch cannot monopolize the quota. After the crawl the heap is
+  extracted in score order until `--max-extract` (`0` = the whole heap).
+- Ties are broken by recency, then arrival order; a top-K heap can still only
+  hold K candidates, so candidates outside it stay index-only (they remain
+  recall leads). A later refresh run re-encounters them. Repeated or `--loop`
+  runs dedupe by source id/fingerprint, so coverage accumulates without
+  duplicate rows.
 - `tests/test_ingest_catalog.py` pins the main subsystem coverage and entry
   shape.
 
