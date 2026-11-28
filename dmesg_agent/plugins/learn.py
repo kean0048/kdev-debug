@@ -415,7 +415,7 @@ def _flush_extractions(store, pending: list, client, args,
         return
     entries = sorted(pending, key=lambda entry: (entry[0], entry[1], entry[2]),
                      reverse=True)
-    print(f"extraction phase: {len(entries)} queued candidate(s), "
+    print(f"distillation phase: {len(entries)} queued candidate(s), "
           f"cap {args.max_extract or '∞'}", file=sys.stderr, flush=True)
     for score, recency, seq, item in entries:
         if state["disabled"]:
@@ -568,6 +568,7 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
 @register("command", order=20,
           description="ingest community issues (lore mbox) into the known-issue store")
 def learn(argv: list[str]) -> int:
+    """Problem distillation and ingestion entry point (see `distill`)."""
     args = build_parser().parse_args(argv)
     if args.list:
         print(f"{'id':<22} {'subsystem':<10} query")
@@ -989,3 +990,13 @@ def learn(argv: list[str]) -> int:
     finally:
         store.close()
     return 2 if failed and not args.loop else 0
+
+
+@register("command", order=21,
+          description="problem distillation: ingest the catalog and LLM-distill "
+                      "root causes and fix pointers")
+def distill(argv: list[str]) -> int:
+    """`dmesg-agent distill ...` = `learn --extract ...` (the distillation pass)."""
+    if "--extract" not in argv:
+        argv = ["--extract", *argv]
+    return learn(argv)

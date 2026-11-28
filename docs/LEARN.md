@@ -153,7 +153,14 @@ A `dmesg-agent known-issues` command plugin (browse/manage) and the
 `known_issue_lookup` context plugin (diagnosis-time recall) are the next
 stages.
 
-## Stage 2: LLM extraction (`--extract`)
+## Stage 2: problem distillation (`distill` / `--extract`)
+
+“Problem distillation” is the whole ingest → score → LLM-distill pass. It is
+available as the top-level `dmesg-agent distill` command (an alias for
+`learn --extract`, with the same options) or explicitly via
+`learn --extract`.
+
+## LLM extraction (`--extract`)
 
 ```bash
 dmesg-agent learn --mbox thread.mbox.gz --extract --max-extract 25 --verbose

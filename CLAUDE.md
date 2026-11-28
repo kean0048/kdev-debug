@@ -20,6 +20,7 @@ dmesg-agent --ssh user@host --key ~/.ssh/id_ed25519          # remote
 .venv/bin/dmesg-agent plugins list                            # loaded plugins / kinds / errors
 dmesg-agent web --port 8790 --no-open                         # web UI (command plugin)
 dmesg-agent learn --list                                      # known-issue catalog
+dmesg-agent distill --max-mb 256 --max-extract 300            # problem distillation (learn --extract)
 dmesg-agent learn --only iwlwifi --extract                    # top up one subsystem + fixes
 dmesg-agent learn --redhat 10.3 --redhat-html DIR             # saved official RHEL known/fixed pages
 dmesg-agent learn                                             # catalog ingest (default action)

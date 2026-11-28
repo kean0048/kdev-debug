@@ -174,6 +174,18 @@ def test_learn_registered():
     pf.registry.reset()
     pf.load_plugins()
     assert pf.registry.named("command", "learn") is not None
+    assert pf.registry.named("command", "distill") is not None
+
+
+def test_distill_is_learn_with_extract(monkeypatch):
+    from dmesg_agent.plugins import learn as learn_mod
+    calls = []
+    monkeypatch.setattr(learn_mod, "learn",
+                        lambda argv: calls.append(argv) or 0)
+    assert learn_mod.distill(["--max-extract", "1"]) == 0
+    assert calls == [["--extract", "--max-extract", "1"]]
+    assert learn_mod.distill(["--extract", "--max-extract", "2"]) == 0
+    assert calls[-1] == ["--extract", "--max-extract", "2"]
 
 
 def test_classify_ata_is_storage_not_network():

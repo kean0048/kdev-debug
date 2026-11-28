@@ -66,8 +66,9 @@ dmesg-agent score --no-tests
 dmesg-agent plugins list
 dmesg-agent cases list
 dmesg-agent learn --list                       # known-issue catalog entries
-dmesg-agent learn --only iwlwifi --extract     # top up one subsystem, with fixes
-dmesg-agent learn                              # full catalog ingest (issues)
+dmesg-agent distill --max-mb 256 --max-extract 300   # problem distillation (issues + fixes)
+dmesg-agent learn --only iwlwifi --extract     # distill one subsystem
+dmesg-agent learn                              # full catalog ingest (issues only)
 dmesg-agent learn --mbox lore.mbox --verbose   # explicit lore mbox instead
 dmesg-agent learn --tracker-query 'nvme timeout' --bugzilla https://bugzilla.kernel.org --launchpad
 ```
@@ -262,6 +263,7 @@ dmesg-agent learn --tracker-query 'nvme timeout'
                   [--tracker-limit 25] [--gitlab-token TOKEN]
 dmesg-agent learn --redhat 10.3 [--redhat-html DIR]
 dmesg-agent learn --redhat-all [--redhat-html DIR]
+dmesg-agent distill [--max-mb 512] [--max-extract 300] [--loop]  # problem distillation
 ```
 
 `--max-mb`, `--max-queries`, `--since-year` and `--only` are short aliases for
