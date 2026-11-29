@@ -46,6 +46,13 @@ def test_fix_bearing_mail_extracts_first():
     assert _extract_priority(open_bug) > _extract_priority(chat)
 
 
+def test_relevance_terms_drop_connectors():
+    from dmesg_agent.plugins.learn import _relevance_terms
+    terms = _relevance_terms('nvme "reset controller"')
+    assert {"nvme", "reset", "controller"} <= terms
+    assert "the" not in terms
+
+
 def test_auto_worklist_resumes_after_budget(monkeypatch, tmp_path):
     from dmesg_agent.plugins import learn as learn_mod
     calls = []
@@ -64,8 +71,9 @@ def test_auto_worklist_resumes_after_budget(monkeypatch, tmp_path):
     def fake_bugzilla(base, query, limit=8, progress=None):
         calls.append(("bugzilla", query))
         return [{"source": "bugzilla:test", "source_id": "9",
-                 "url": "https://b/9", "title": "ata6: hardreset failed",
-                 "body": "[1.0] ata6: hardreset failed", "date": ""}]
+                 "url": "https://b/9", "title": "nvme: reset controller timeout",
+                 "body": "[2.0] nvme nvme1: I/O 99 QID 2 timeout, reset controller",
+                 "date": ""}]
 
     monkeypatch.setattr(learn_mod, "fetch_lore_search", fake_lore)
     monkeypatch.setattr(learn_mod, "fetch_bugzilla", fake_bugzilla)
@@ -228,8 +236,8 @@ def test_learn_auto_runs_lore_and_bugzilla(monkeypatch, tmp_path):
     def fake_bugzilla(base, query, limit=8, progress=None):
         calls.append(("bugzilla", query))
         return [{"source": "bugzilla:test", "source_id": "9",
-                 "url": "https://b/9", "title": "ata6: hardreset failed",
-                 "body": "[1.0] ata6: SError: { CommWake }\nata6: hardreset failed",
+                 "url": "https://b/9", "title": "nvme: reset controller timeout",
+                 "body": "[2.0] nvme nvme1: I/O 99 QID 2 timeout, reset controller",
                  "date": ""}]
 
     monkeypatch.setattr(learn_mod, "fetch_lore_search", fake_lore)

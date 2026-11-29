@@ -313,6 +313,15 @@ def _auto_years(args) -> range:
 
 
 _EXTRACT_QUEUE_MAX = 2_000
+_QUERY_STOPWORDS = {"the", "and", "for", "with", "from", "when", "this",
+                    "that", "into", "over", "under", "error", "failed",
+                    "failure", "issue", "problems"}
+
+
+def _relevance_terms(query: str) -> set[str]:
+    """Key terms of a catalog query, used to keep extraction on-topic."""
+    return {word for word in re.findall(r"[a-z0-9_]{3,}", (query or "").lower())
+            if word not in _QUERY_STOPWORDS}
 
 
 def _extract_row(store, row: dict, title: str, body: str, client, args,
@@ -495,7 +504,8 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             client=None, state: dict | None = None,
             pending_extractions: list | None = None,
             queued_rows: set[int] | None = None,
-            extract_queue_limit: int = _EXTRACT_QUEUE_MAX) -> dict:
+            extract_queue_limit: int = _EXTRACT_QUEUE_MAX,
+            relevant_terms: set[str] | None = None) -> dict:
     since = datetime.fromisoformat(args.since) if args.since else None
     state = state or {"extracted": 0, "attempts": 0, "disabled": False}
     queued_rows = queued_rows if queued_rows is not None else set()
@@ -519,6 +529,13 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             continue
         seen.add(issue["source_id"])
         cls = classify_text(issue["title"], issue["body"])
+        if relevant_terms:
+            title_lower = str(issue.get("title") or "").lower()
+            if not any(term in title_lower for term in relevant_terms):
+                filtered += 1
+                if args.verbose:
+                    print(f"  skip off-topic: {issue['title'][:70]}")
+                continue
         if not issue.get("keep") and is_noise_issue(
                 issue["title"], issue["body"], cls):
             filtered += 1
@@ -614,13 +631,14 @@ def learn(argv: list[str]) -> int:
             pending_extractions: list = []
             queued_rows: set[int] = set()
 
-            def accumulate(issues: list[dict]) -> dict:
+            def accumulate(issues: list[dict], relevant_terms=None) -> dict:
                 res = _ingest(
                     store, issues, args, seen, client=client, state=state,
                     pending_extractions=(pending_extractions
                                          if args.extract else None),
                     queued_rows=queued_rows,
-                    extract_queue_limit=extract_queue_limit)
+                    extract_queue_limit=extract_queue_limit,
+                    relevant_terms=relevant_terms)
                 total["new"] += res["new"]
                 total["dedup"] += res["dedup"]
                 total["filtered"] += res["filtered"]
@@ -838,7 +856,10 @@ def learn(argv: list[str]) -> int:
                                                   file=sys.stderr)
                                             auto_errors += 1
                                         else:
-                                            auto_new += accumulate(issues)["new"]
+                                            auto_new += accumulate(
+                                                issues,
+                                                relevant_terms=_relevance_terms(
+                                                    entry["lore"]))["new"]
                                         finally:
                                             Path(mtmp).unlink(missing_ok=True)
                                 else:
@@ -861,7 +882,10 @@ def learn(argv: list[str]) -> int:
                                           f"{e}", file=sys.stderr)
                                     auto_errors += 1
                                 else:
-                                    auto_new += accumulate(issues)["new"]
+                                    auto_new += accumulate(
+                                        issues,
+                                        relevant_terms=_relevance_terms(
+                                            entry["lore"]))["new"]
                                 finally:
                                     Path(tmp).unlink(missing_ok=True)
                                 item_done = True
@@ -881,7 +905,10 @@ def learn(argv: list[str]) -> int:
                                           file=sys.stderr)
                                     auto_errors += 1
                                 else:
-                                    auto_new += accumulate(issues)["new"]
+                                    auto_new += accumulate(
+                                        issues,
+                                        relevant_terms=_relevance_terms(
+                                            entry["bugzilla"]))["new"]
                             if entry.get("fedora"):
                                 print(f"  fedora bugzilla: "
                                       f"{entry['fedora']!r}", file=sys.stderr,
@@ -896,7 +923,10 @@ def learn(argv: list[str]) -> int:
                                           file=sys.stderr)
                                     auto_errors += 1
                                 else:
-                                    auto_new += accumulate(issues)["new"]
+                                    auto_new += accumulate(
+                                        issues,
+                                        relevant_terms=_relevance_terms(
+                                            entry["fedora"]))["new"]
                             if entry.get("launchpad"):
                                 print(f"  launchpad: "
                                       f"{entry['launchpad']!r}", file=sys.stderr,
@@ -911,7 +941,10 @@ def learn(argv: list[str]) -> int:
                                           file=sys.stderr)
                                     auto_errors += 1
                                 else:
-                                    auto_new += accumulate(issues)["new"]
+                                    auto_new += accumulate(
+                                        issues,
+                                        relevant_terms=_relevance_terms(
+                                            entry["launchpad"]))["new"]
                             item_done = True
                     finally:
                         auto_items += 1
