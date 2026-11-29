@@ -276,9 +276,9 @@ def build_parser() -> argparse.ArgumentParser:
                    help="run catalog entries whose id matches this "
                         "prefix/substring (repeatable)")
     p.add_argument("--auto-since-year", "--since-year", dest="auto_since_year",
-                   type=int, default=2018, metavar="YYYY",
+                   type=int, default=None, metavar="YYYY",
                    help="ingest per-year lore windows from YYYY to the current "
-                        "year, newest first (default 2018)")
+                        "year, newest first (default: the last two years)")
     p.add_argument("--list", action="store_true",
                    help="list the built-in catalog entries and exit")
     p.add_argument("--refresh", action="store_true",
@@ -319,10 +319,15 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+_AUTO_YEARS_BACK = 2  # default lore window: this year + the previous one
+
+
 def _auto_years(args) -> range:
-    """Years for --auto lore windows, newest first."""
+    """Years for --auto lore windows, newest first (last two by default)."""
     end = datetime.now().year
-    start = min(int(getattr(args, "auto_since_year", 2018)), end)
+    raw = getattr(args, "auto_since_year", None)
+    start = end - _AUTO_YEARS_BACK + 1 if raw is None else int(raw)
+    start = min(start, end)
     return range(end, start - 1, -1)
 
 

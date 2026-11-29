@@ -229,6 +229,14 @@ def test_auto_years_newest_first():
     assert all(newer > older for newer, older in zip(years, years[1:]))
 
 
+def test_auto_years_default_is_last_two():
+    # Without --since-year only the current and the previous year are crawled.
+    assert build_parser().parse_args([]).auto_since_year is None
+    years = list(_auto_years(SimpleNamespace(auto_since_year=None)))
+    end = datetime.now().year
+    assert years == [end, end - 1]
+
+
 def test_learn_auto_runs_lore_and_bugzilla(monkeypatch, tmp_path):
     from dmesg_agent.plugins import learn as learn_mod
     src = tmp_path / "auto.mbox"
