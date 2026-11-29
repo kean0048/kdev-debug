@@ -276,7 +276,8 @@ def test_fetch_lore_search_mocked(monkeypatch, tmp_path):
     try:
         issues = iter_mbox(path)
         assert len(issues) == 2
-        assert calls and calls[-1] == len(body)
+        # progress reports decompressed mbox bytes (lore streams gzip)
+        assert calls and calls[-1] == len(_MBOX.encode())
     finally:
         __import__("pathlib").Path(path).unlink(missing_ok=True)
 
@@ -302,6 +303,24 @@ def test_fetch_lore_search_keep_partial(monkeypatch):
         assert truncated
         assert 0 < Path(path).stat().st_size <= 1024 * 1024
         assert iter_mbox(path)  # prefix still yields whole messages
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
+def test_fetch_lore_search_keep_partial_gzip(monkeypatch):
+    # lore streams GZIPPED mboxes: inflating while downloading is what makes
+    # a byte-truncated prefix parseable at all (a raw gzip cut mid-stream
+    # raised EOFError in iter_mbox before this fix).
+    from dmesg_agent.plugins import learn as learn_mod
+    body = gzip.compress(_MBOX.encode() * 20_000)
+    monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
+                        lambda req, timeout=None: _FakeResp(body))
+    path, truncated = fetch_lore_search("broad", max_mb=1, keep_partial=True)
+    try:
+        assert truncated
+        assert 0 < Path(path).stat().st_size <= 1024 * 1024
+        issues = iter_mbox(path)  # must not raise EOFError
+        assert len(issues) >= 2
     finally:
         Path(path).unlink(missing_ok=True)
 

@@ -25,6 +25,7 @@ from email.header import decode_header, make_header
 import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -88,6 +89,8 @@ def fetch_lore_search(query: str, full_threads: bool = False,
     os.close(fd)
     total = 0
     truncated = False
+    decomp = None
+    checked = False
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             ctype = ""
@@ -103,24 +106,37 @@ def fetch_lore_search(query: str, full_threads: bool = False,
                     chunk = resp.read(1 << 20)
                     if not chunk:
                         break
-                    if total == 0:
+                    if not checked:
+                        checked = True
                         head = chunk[:512].lstrip().lower()
-                        if head.startswith(b"<html") or head.startswith(b"<!doctype html"):
-                            raise ValueError("lore returned an HTML page instead of "
-                                             "mbox (narrow the query or retry)")
-                    if total + len(chunk) > cap:
+                        if (head.startswith(b"<html")
+                                or head.startswith(b"<!doctype html")):
+                            raise ValueError(
+                                "lore returned an HTML page instead of "
+                                "mbox (narrow the query or retry)")
+                        if chunk[:2] == b"\x1f\x8b":
+                            # lore streams GZIPPED mboxes: a byte-truncated
+                            # gzip is undecodable, so inflate while
+                            # downloading and cap on decompressed mbox bytes
+                            # — then a cut-off prefix is a valid mbox prefix.
+                            decomp = zlib.decompressobj(zlib.MAX_WBITS | 16)
+                    payload = decomp.decompress(chunk) if decomp else chunk
+                    if total + len(payload) > cap:
                         if not keep_partial:
                             raise ValueError(
                                 f"lore search mbox exceeds {max_mb} MB — narrow the query "
                                 f"or raise --max-download-mb")
-                        # Drop the chunk crossing the cap (mid-message);
-                        # what is on disk is a usable newest-first prefix.
+                        # Keep the prefix up to the cap; the chunk crossing
+                        # it is dropped mid-message.
+                        payload = payload[:cap - total]
                         truncated = True
+                    if payload:
+                        total += len(payload)
+                        out.write(payload)
+                        if progress:
+                            progress(total)
+                    if truncated:
                         break
-                    total += len(chunk)
-                    out.write(chunk)
-                    if progress:
-                        progress(total)
     except urllib.error.HTTPError as e:
         Path(tmp_path).unlink(missing_ok=True)
         raise ValueError(f"lore search failed: HTTP {e.code}") from e
@@ -868,7 +884,7 @@ def learn(argv: list[str]) -> int:
                                 try:
                                     year_issues = iter_mbox(
                                         tmp, source=args.source)
-                                except ValueError as e:
+                                except Exception as e:  # never kill the run
                                     print(f"warning: auto {entry['id']} {year}: "
                                           f"{e}", file=sys.stderr)
                                     auto_errors += 1
@@ -942,7 +958,7 @@ def learn(argv: list[str]) -> int:
                                         try:
                                             m_issues = iter_mbox(
                                                 mtmp, source=args.source)
-                                        except ValueError as me:
+                                        except Exception as me:  # keep going
                                             print(f"warning: auto "
                                                   f"{entry['id']} {year}-"
                                                   f"{month:02d}: {me}",
