@@ -31,7 +31,7 @@ def test_catalog_covers_main_subsystems():
 
 
 def test_fix_bearing_mail_extracts_first():
-    from dmesg_agent.plugins.learn import _extract_priority
+    from dmesg_agent.plugins.learn import _extract_score
     fix = {"title": "nvme: fix timeout", "body": "Fixes: abc1234",
            "source": "lore"}
     patch = {"title": "[PATCH] nvme: cleanup", "body": "", "source": "lore"}
@@ -40,10 +40,9 @@ def test_fix_bearing_mail_extracts_first():
     open_bug = {"title": "nvme timeout", "source": "bugzilla:test",
                 "body": "Status: NEW\nreporter text"}
     chat = {"title": "Re: discussion", "body": "", "source": "lore"}
-    assert _extract_priority(fix) > _extract_priority(fixed_bug)
-    assert _extract_priority(fixed_bug) == _extract_priority(patch)
-    assert _extract_priority(patch) > _extract_priority(open_bug)
-    assert _extract_priority(open_bug) > _extract_priority(chat)
+    scores = [_extract_score(m) for m in
+              (fix, fixed_bug, patch, open_bug, chat)]
+    assert scores == sorted(scores, reverse=True), scores
 
 
 def test_relevance_terms_drop_connectors():
@@ -57,7 +56,8 @@ def test_auto_worklist_resumes_after_budget(monkeypatch, tmp_path):
     from dmesg_agent.plugins import learn as learn_mod
     calls = []
 
-    def fake_lore(query, full_threads=False, max_mb=128, progress=None):
+    def fake_lore(query, full_threads=False, max_mb=128, progress=None,
+                  keep_partial=False):
         calls.append(("lore", query))
         src = tmp_path / "big.mbox"
         src.write_text(
@@ -66,7 +66,7 @@ def test_auto_worklist_resumes_after_budget(monkeypatch, tmp_path):
             "Date: Mon, 25 Nov 2026 10:00:00 +0000\n"
             "Subject: [PATCH] nvme: fix timeout on controller reset\n\n"
             + "x" * 1_200_000 + "\n")
-        return str(src)
+        return str(src), False
 
     def fake_bugzilla(base, query, limit=8, progress=None):
         calls.append(("bugzilla", query))
@@ -103,12 +103,13 @@ def test_auto_splits_oversized_year_by_month(monkeypatch, tmp_path):
     calls = []
     src = tmp_path / "small.mbox"
 
-    def fake_lore(query, full_threads=False, max_mb=128, progress=None):
+    def fake_lore(query, full_threads=False, max_mb=128, progress=None,
+                  keep_partial=False):
         calls.append(query)
-        if query.endswith(f"d:{datetime.now().year}0101..{datetime.now().year}1231"):
-            raise ValueError("lore search mbox exceeds 12 MB — narrow the query")
         src.write_text(_MBOX)
-        return str(src)
+        if query.endswith(f"d:{datetime.now().year}0101..{datetime.now().year}1231"):
+            return str(src), True  # truncated probe: newest-first, carries Nov
+        return str(src), False
 
     monkeypatch.setattr(learn_mod, "fetch_lore_search", fake_lore)
     monkeypatch.setattr(learn_mod, "fetch_bugzilla",
@@ -118,8 +119,14 @@ def test_auto_splits_oversized_year_by_month(monkeypatch, tmp_path):
     code = learn_mod.learn(["--max-queries", "1", "--since-year", str(year),
                             "--max-mb", "64", "--db", str(db)])
     assert code == 0
-    assert any(f"d:{year}0101..{year}0131" in query for query in calls)
+    # the probe's messages are kept and ingested, not thrown away
     assert KnownIssueStore(db).count() == 1
+    # older months are filled in…
+    assert any(f"d:{year}0101..{year}0131" in query for query in calls)
+    # …including the month the probe was cut in (re-fetched whole)…
+    assert any(f"d:{year}1101.." in query for query in calls)
+    # …but months the probe already carried are never re-downloaded.
+    assert not any(f"d:{year}1201.." in query for query in calls)
 
 
 def test_extract_score_prefers_pointers_and_evidence():
@@ -228,10 +235,11 @@ def test_learn_auto_runs_lore_and_bugzilla(monkeypatch, tmp_path):
     src.write_text(_MBOX)
     calls = []
 
-    def fake_lore(query, full_threads=False, max_mb=128, progress=None):
+    def fake_lore(query, full_threads=False, max_mb=128, progress=None,
+                  keep_partial=False):
         calls.append(("lore", query))
         src.write_text(_MBOX)  # auto removes each downloaded mbox
-        return str(src)
+        return str(src), False
 
     def fake_bugzilla(base, query, limit=8, progress=None):
         calls.append(("bugzilla", query))

@@ -1,5 +1,6 @@
 import gzip
 import json
+from pathlib import Path
 
 import pytest
 
@@ -269,7 +270,9 @@ def test_fetch_lore_search_mocked(monkeypatch, tmp_path):
     monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
                         lambda req, timeout=None: _FakeResp(body))
     calls = []
-    path = fetch_lore_search("nvme timeout", max_mb=1, progress=calls.append)
+    path, truncated = fetch_lore_search("nvme timeout", max_mb=1,
+                                        progress=calls.append)
+    assert not truncated
     try:
         issues = iter_mbox(path)
         assert len(issues) == 2
@@ -287,12 +290,29 @@ def test_fetch_lore_search_size_cap(monkeypatch):
         fetch_lore_search("broad query", max_mb=1)
 
 
+def test_fetch_lore_search_keep_partial(monkeypatch):
+    # keep_partial: stop at the cap but keep the newest-first prefix —
+    # no probe byte is thrown away.
+    from dmesg_agent.plugins import learn as learn_mod
+    body = _MBOX.encode() * 20_000  # far above the 1 MB cap
+    monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
+                        lambda req, timeout=None: _FakeResp(body))
+    path, truncated = fetch_lore_search("broad", max_mb=1, keep_partial=True)
+    try:
+        assert truncated
+        assert 0 < Path(path).stat().st_size <= 1024 * 1024
+        assert iter_mbox(path)  # prefix still yields whole messages
+    finally:
+        Path(path).unlink(missing_ok=True)
+
+
 def test_learn_lore_search_end_to_end(monkeypatch, tmp_path, capsys):
     from dmesg_agent.plugins import learn as learn_mod
     src = tmp_path / "search.mbox"
     src.write_text(_MBOX)
     monkeypatch.setattr(learn_mod, "fetch_lore_search",
-                        lambda query, full_threads=False, max_mb=128, progress=None: str(src))
+                        lambda query, full_threads=False, max_mb=128,
+                               progress=None, keep_partial=False: (str(src), False))
     db = tmp_path / "ki.db"
     code = learn(["--lore-search", "nvme timeout", "--db", str(db), "--limit", "10"])
     assert code == 0
@@ -544,3 +564,110 @@ def test_max_extract_caps_attempts_even_when_empty(tmp_path, monkeypatch):
                   "--extract", "--max-extract", "1"])
     assert code == 0
     assert len(calls) == 1
+
+
+# ------------------------------------------------------- regression: review fixes
+
+def test_ingest_cross_source_same_id_does_not_collide(tmp_path):
+    # bugzilla id 123 and launchpad id 123 are different issues (learn.py
+    # once keyed `seen` on source_id alone and silently dropped the second).
+    from dmesg_agent.plugins.learn import _ingest, build_parser
+    store = KnownIssueStore(tmp_path / "ki.db")
+    args = build_parser().parse_args(["--db", str(tmp_path / "ki.db")])
+    issues = [
+        {"source": "bugzilla:h1", "source_id": "123", "url": "u1",
+         "title": "nvme timeout", "date": "",
+         "body": "[1.0] nvme nvme0: I/O 12 timeout, reset controller"},
+        {"source": "launchpad", "source_id": "123", "url": "u2",
+         "title": "oom kill", "date": "",
+         "body": "[2.0] Out of memory: Killed process 1 (x)"},
+    ]
+    res = _ingest(store, issues, args, set())
+    assert res["new"] == 2
+    assert store.count() == 2
+
+
+def test_fingerprint_merge_requires_struct_signal(tmp_path):
+    # A words-only classification (no signature) must NOT merge unrelated
+    # rows that happen to share a fingerprint.
+    store = KnownIssueStore(tmp_path / "ki.db")
+    words = Classification(
+        subsystems=["storage"], fault_classes=["unclassified"],
+        subsystem="storage", fault_class="unclassified",
+        fingerprint="shared-fp", core={"kind": "words", "words": ["nvme"]},
+        tokens=["nvme"], has_log=False)
+    assert store.upsert(source="lore", source_id="a", url="u1",
+                        title="issue one", classification=words) is True
+    assert store.upsert(source="lore", source_id="b", url="u2",
+                        title="issue two", classification=words) is True
+    assert store.count() == 2
+    # ...while a real struct fingerprint still merges across sources.
+    c = classify_text("nvme timeout", "[1.0] nvme nvme0: I/O 12 timeout")
+    assert store.upsert(source="lore", source_id="s1", url="u3",
+                        title="report", classification=c) is True
+    assert store.upsert(source="bugzilla:x", source_id="s2", url="u4",
+                        title="dup", classification=c) is False
+    assert store.count() == 3
+
+
+def test_search_single_scan_multi_block_tags(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    oom = classify_text("oom", "[1.0] Out of memory: Killed process 1 (x)")
+    nvme = classify_text("nvme", "[2.0] nvme nvme0: I/O 12 timeout")
+    store.upsert(source="lore", source_id="o", url="u1", title="oom",
+                 classification=oom)
+    store.upsert(source="lore", source_id="n", url="u2", title="nvme",
+                 classification=nvme)
+    hits = store.search_multi([
+        ("L1-2", dict(fingerprint=oom.fingerprint,
+                      fault_classes=oom.fault_classes,
+                      subsystems=oom.subsystems, tokens=oom.tokens)),
+        ("L9-9", dict(fingerprint=nvme.fingerprint,
+                      fault_classes=nvme.fault_classes,
+                      subsystems=nvme.subsystems, tokens=nvme.tokens)),
+    ], limit=5)
+    by_id = {h["id"]: h for h in hits}
+    assert {h["block"] for h in hits} == {"L1-2", "L9-9"}
+    assert by_id[1]["block"] == "L1-2" and by_id[2]["block"] == "L9-9"
+    # plain search() still returns results (wrapper path)
+    assert store.search(fault_classes=["oom"], subsystems=["memory"])
+
+
+def test_batch_and_exists(tmp_path):
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    c = classify_text("oom", "[1.0] Out of memory: Killed process 1 (x)")
+    with store.batch():
+        store.upsert(source="lore", source_id="m1", url="u", title="t",
+                     classification=c)
+    assert store.exists("lore", "m1")
+    assert not store.exists("lore", "nope")
+    # committed at batch exit: a fresh connection sees the rows
+    with KnownIssueStore(db) as other:
+        assert other.count() == 1
+
+
+def test_extraction_survives_flaky_llm_calls(tmp_path, monkeypatch):
+    # One failed extraction must not disable the whole distillation pass;
+    # only _EXTRACT_DISABLE_AFTER consecutive failures do.
+    from dmesg_agent.plugins import learn as learn_mod
+    src = tmp_path / "m.mbox"
+    src.write_text(_MBOX)
+    state = {"extracted": 0, "attempts": 0, "disabled": False, "consec": 0}
+    args = build_parser().parse_args(["--mbox", str(src), "--extract"])
+
+    def boom(client, title, body):
+        raise RuntimeError("endpoint down")
+
+    monkeypatch.setattr(learn_mod, "extract_issue", boom)
+    store = KnownIssueStore(tmp_path / "ki.db")
+    c = classify_text("oom", "[1.0] Out of memory: Killed process 1 (x)")
+    store.upsert(source="lore", source_id="m1", url="u", title="t",
+                 classification=c)
+    row = store.get_by_source_id("lore", "m1")
+    learn_mod._extract_row(store, row, "t", "b", None, args, state)
+    assert state["attempts"] == 1 and not state["disabled"]
+    learn_mod._extract_row(store, row, "t", "b", None, args, state)
+    assert not state["disabled"]
+    learn_mod._extract_row(store, row, "t", "b", None, args, state)
+    assert state["disabled"]

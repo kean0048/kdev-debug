@@ -34,9 +34,9 @@ from ..extractor import compact_message, extract_issue
 from ..ingest_catalog import (CATALOG, DEFAULT_FEDORA_BASE,
                               DEFAULT_TRACKER_BASE, resolve_ids,
                               selected_entries)
-from ..knownissues import (KnownIssueStore, classify_text, is_noise_issue,
-                           series_key as series_key_for)
-from ..llm import Client, LLMError
+from ..knownissues import (Classification, KnownIssueStore, classify_text,
+                           is_noise_issue, series_key as series_key_for)
+from ..llm import Client
 from ..providers import provider_choices
 from ..redhat_docs import RHEL_VERSIONS, RedHatDocsError, load_rhel_docs
 from ..trackers import fetch_bugzilla, fetch_gitlab, fetch_launchpad
@@ -66,12 +66,20 @@ def _lore_request(query: str, full_threads: bool = False):
 
 def fetch_lore_search(query: str, full_threads: bool = False,
                       max_mb: int = 128, timeout: int = 120,
-                      progress=None) -> str:
-    """POST a lore search, stream the mbox to a temp file, return its path.
+                      progress=None, keep_partial: bool = False
+                      ) -> tuple[str, bool]:
+    """POST a lore search, stream the mbox, return (path, truncated).
 
     ``progress(bytes_so_far)`` is called after each chunk so a long download is
     visible. The caller removes the file. HTML responses (lore sometimes serves
     its search page instead of the mbox) are rejected after the first chunk.
+
+    Over ``max_mb``: by default raise (the query needs narrowing). With
+    ``keep_partial``, stop at the cap and return the partial mbox with
+    ``truncated=True`` instead. lore returns search results newest-first, so
+    a truncated download already carries the newest messages of the window —
+    that data is ingested, and the caller only re-fetches the months the
+    probe did not reach. No probe byte is spent twice.
     """
     url, data, headers = _lore_request(query, full_threads)
     req = urllib.request.Request(url, data=data, headers=headers, method="POST")
@@ -79,6 +87,7 @@ def fetch_lore_search(query: str, full_threads: bool = False,
     fd, tmp_path = tempfile.mkstemp(suffix=".mbox")
     os.close(fd)
     total = 0
+    truncated = False
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             ctype = ""
@@ -99,11 +108,16 @@ def fetch_lore_search(query: str, full_threads: bool = False,
                         if head.startswith(b"<html") or head.startswith(b"<!doctype html"):
                             raise ValueError("lore returned an HTML page instead of "
                                              "mbox (narrow the query or retry)")
+                    if total + len(chunk) > cap:
+                        if not keep_partial:
+                            raise ValueError(
+                                f"lore search mbox exceeds {max_mb} MB — narrow the query "
+                                f"or raise --max-download-mb")
+                        # Drop the chunk crossing the cap (mid-message);
+                        # what is on disk is a usable newest-first prefix.
+                        truncated = True
+                        break
                     total += len(chunk)
-                    if total > cap:
-                        raise ValueError(
-                            f"lore search mbox exceeds {max_mb} MB — narrow the query "
-                            f"or raise --max-download-mb")
                     out.write(chunk)
                     if progress:
                         progress(total)
@@ -119,7 +133,7 @@ def fetch_lore_search(query: str, full_threads: bool = False,
     if total == 0:
         Path(tmp_path).unlink(missing_ok=True)
         raise ValueError("lore search returned an empty response")
-    return tmp_path
+    return tmp_path, truncated
 
 
 # --------------------------------------------------------------- lore adapter
@@ -313,6 +327,8 @@ def _auto_years(args) -> range:
 
 
 _EXTRACT_QUEUE_MAX = 2_000
+_MAX_CLASSIFY_BODY = 20_000  # same budget the diagnosis-side classifier gets
+_EXTRACT_DISABLE_AFTER = 3   # consecutive LLM failures before giving up
 _QUERY_STOPWORDS = {"the", "and", "for", "with", "from", "when", "this",
                     "that", "into", "over", "under", "error", "failed",
                     "failure", "issue", "problems"}
@@ -322,6 +338,15 @@ def _relevance_terms(query: str) -> set[str]:
     """Key terms of a catalog query, used to keep extraction on-topic."""
     return {word for word in re.findall(r"[a-z0-9_]{3,}", (query or "").lower())
             if word not in _QUERY_STOPWORDS}
+
+
+def _issue_month(issue: dict, year: int) -> int | None:
+    """Month of an issue's date if it falls in the probed year window."""
+    try:
+        stamp = datetime.fromisoformat(str(issue.get("date") or ""))
+    except (TypeError, ValueError):
+        return None
+    return stamp.month if stamp.year == year else None
 
 
 def _extract_row(store, row: dict, title: str, body: str, client, args,
@@ -335,16 +360,17 @@ def _extract_row(store, row: dict, title: str, body: str, client, args,
     print(f"  extracting: {title[:70]}", file=sys.stderr, flush=True)
     try:
         data = extract_issue(client, title, body)
-    except LLMError as e:
-        print(f"warning: extraction failed ({e}); continuing without extraction",
-              file=sys.stderr)
-        state["disabled"] = True
+    except Exception as e:  # a single flaky call must not kill the pass
+        print(f"warning: extraction failed ({type(e).__name__}: {e}); "
+              f"continuing without extraction", file=sys.stderr)
+        state["consec"] = state.get("consec", 0) + 1
+        if state["consec"] >= _EXTRACT_DISABLE_AFTER:
+            print(f"warning: {_EXTRACT_DISABLE_AFTER} consecutive extraction "
+                  f"failures; disabling further extraction this run",
+                  file=sys.stderr)
+            state["disabled"] = True
         return
-    except Exception as e:
-        print(f"warning: extraction error ({type(e).__name__}: {e}); continuing",
-              file=sys.stderr)
-        state["disabled"] = True
-        return
+    state["consec"] = 0
     if not data:
         print(f"warning: extraction returned unusable JSON for "
               f"{title[:60]!r}", file=sys.stderr)
@@ -480,18 +506,6 @@ def _extract_score(issue: dict, cls=None) -> float:
     return score
 
 
-def _extract_priority(issue: dict) -> int:
-    """Coarse tier (kept for ingestion ordering / compatibility)."""
-    score = _extract_score(issue)
-    if score >= 100:
-        return 3
-    if score >= 70:
-        return 2
-    if score >= 40:
-        return 1
-    return 0
-
-
 def _offer_extraction(heap: list, limit: int, entry: tuple) -> None:
     """Keep the best `limit` candidates in a min-heap keyed by score/recency."""
     if len(heap) < limit:
@@ -500,7 +514,25 @@ def _offer_extraction(heap: list, limit: int, entry: tuple) -> None:
         heapq.heapreplace(heap, entry)
 
 
-def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
+def _apply_distilled(store: KnownIssueStore, issue: dict) -> None:
+    """Cache an already-distilled doc record (title + summary + anchor URL).
+
+    RHEL doc issues arrive distilled; that is the whole point of the source,
+    so pay the store write instead of the extractor — on first insert AND on
+    every re-crawl re-encounter.
+    """
+    row = store.get_by_source_id(issue["source"], issue["source_id"])
+    if row is not None and not row.get("extracted"):
+        store.set_extraction(
+            row["id"], symptom=issue.get("symptom", ""),
+            root_cause=issue.get("root_cause", ""),
+            fix=issue.get("fix") or {}, log_snippets=[],
+            confidence=float(issue.get("confidence", 0.5)),
+            model="redhat-docs")
+
+
+def _ingest(store: KnownIssueStore, issues: list[dict], args,
+            seen: set[tuple[str, str]],
             client=None, state: dict | None = None,
             pending_extractions: list | None = None,
             queued_rows: set[int] | None = None,
@@ -510,25 +542,38 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
     state = state or {"extracted": 0, "attempts": 0, "disabled": False}
     queued_rows = queued_rows if queued_rows is not None else set()
     new = dedup = filtered = 0
-    # The extraction budget is scarce: handle patches / fix threads first.
-    for issue in sorted(issues, key=_extract_priority, reverse=True):
+
+    def _revisit(issue: dict) -> None:
+        """A message already in the store: skip classification entirely."""
+        if issue.get("distilled"):
+            _apply_distilled(store, issue)
+        elif pending_extractions is not None and client is not None:
+            _queue_extraction(store, issue, None, pending_extractions,
+                              queued_rows, extract_queue_limit)
+        else:
+            _maybe_extract(store, issue, client, args, state)
+
+    # Pass 1 — cheap filters first (id is keyed by (source, source_id), so
+    # tracker ids from different servers never collide), then classify the
+    # survivors exactly once. Pass 2 — spend the scarce --limit / extraction
+    # budget on the highest-value messages first (Fixes:/patches/fix threads).
+    to_process: list[tuple[dict, Classification]] = []
+    for issue in issues:
         if since and issue["date"]:
             try:
                 if datetime.fromisoformat(issue["date"]) < since:
                     continue
             except ValueError:
                 pass
-        if args.limit and new >= args.limit:
-            break
-        if issue["source_id"] in seen:
-            if pending_extractions is not None and client is not None:
-                _queue_extraction(store, issue, None, pending_extractions,
-                                  queued_rows, extract_queue_limit)
-            else:
-                _maybe_extract(store, issue, client, args, state)
+        key = (issue["source"], issue["source_id"])
+        if key in seen:
+            _revisit(issue)
             continue
-        seen.add(issue["source_id"])
-        cls = classify_text(issue["title"], issue["body"])
+        seen.add(key)
+        if store.exists(issue["source"], issue["source_id"]):
+            dedup += 1
+            _revisit(issue)
+            continue
         if relevant_terms:
             title_lower = str(issue.get("title") or "").lower()
             if not any(term in title_lower for term in relevant_terms):
@@ -536,12 +581,20 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
                 if args.verbose:
                     print(f"  skip off-topic: {issue['title'][:70]}")
                 continue
-        if not issue.get("keep") and is_noise_issue(
-                issue["title"], issue["body"], cls):
+        body = (issue.get("body") or "")[:_MAX_CLASSIFY_BODY]
+        cls = classify_text(issue["title"], body)
+        if not issue.get("keep") and is_noise_issue(issue["title"], body, cls):
             filtered += 1
             if args.verbose:
                 print(f"  skip noise: {issue['title'][:70]}")
             continue
+        to_process.append((issue, cls))
+
+    for issue, cls in sorted(to_process,
+                             key=lambda ic: _extract_score(ic[0], ic[1]),
+                             reverse=True):
+        if args.limit and new >= args.limit:
+            break
         # Tracker issues already have a lookup pointer: the bug/issue number.
         # The store keeps that pointer, not the comment text.
         fix = {}
@@ -559,17 +612,8 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args, seen: set[str],
             fix=fix, series_key=series_key,
             source_date=issue.get("date", ""), status=status,
             version_tag=issue.get("version_tag", ""))
-        # RHEL doc issues arrive already distilled (title + bounded summary +
-        # anchor URL); cache that directly instead of paying the extractor.
         if issue.get("distilled"):
-            row = store.get_by_source_id(issue["source"], issue["source_id"])
-            if row is not None and not row.get("extracted"):
-                store.set_extraction(
-                    row["id"], symptom=issue.get("symptom", ""),
-                    root_cause=issue.get("root_cause", ""),
-                    fix=issue.get("fix") or {}, log_snippets=[],
-                    confidence=float(issue.get("confidence", 0.5)),
-                    model="redhat-docs")
+            _apply_distilled(store, issue)
         new += 1 if created else 0
         dedup += 0 if created else 1
         if pending_extractions is not None and client is not None:
@@ -611,10 +655,10 @@ def learn(argv: list[str]) -> int:
               "--bugzilla/--launchpad/--gitlab", file=sys.stderr)
         return 2
     store = KnownIssueStore(args.db)
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     failed = False
     client = None
-    state = {"extracted": 0, "attempts": 0, "disabled": False}
+    state = {"extracted": 0, "attempts": 0, "disabled": False, "consec": 0}
     extract_queue_limit = _extract_queue_limit(args)
 
     def tracker_progress(message: str) -> None:
@@ -632,13 +676,16 @@ def learn(argv: list[str]) -> int:
             queued_rows: set[int] = set()
 
             def accumulate(issues: list[dict], relevant_terms=None) -> dict:
-                res = _ingest(
-                    store, issues, args, seen, client=client, state=state,
-                    pending_extractions=(pending_extractions
-                                         if args.extract else None),
-                    queued_rows=queued_rows,
-                    extract_queue_limit=extract_queue_limit,
-                    relevant_terms=relevant_terms)
+                # One transaction per fetched batch: thousands of per-row
+                # fsyncs dominated re-crawls of the same windows.
+                with store.batch():
+                    res = _ingest(
+                        store, issues, args, seen, client=client, state=state,
+                        pending_extractions=(pending_extractions
+                                             if args.extract else None),
+                        queued_rows=queued_rows,
+                        extract_queue_limit=extract_queue_limit,
+                        relevant_terms=relevant_terms)
                 total["new"] += res["new"]
                 total["dedup"] += res["dedup"]
                 total["filtered"] += res["filtered"]
@@ -790,20 +837,60 @@ def learn(argv: list[str]) -> int:
                                   f"(probe ≤ {probe_cap} MB)", file=sys.stderr,
                                   flush=True)
                             try:
-                                tmp = fetch_lore_search(
+                                tmp, truncated = fetch_lore_search(
                                     year_query, full_threads=args.full_threads,
-                                    max_mb=probe_cap, progress=_auto_progress)
+                                    max_mb=probe_cap, progress=_auto_progress,
+                                    keep_partial=True)
                             except ValueError as e:
                                 message = str(e)
-                                if "HTTP 404" in message or "empty response" in message:
+                                if ("HTTP 404" in message
+                                        or "empty response" in message):
                                     item_done = True
-                                elif "exceeds" in message:
-                                    used += probe_cap * 1024 * 1024
+                                else:
+                                    print(f"warning: auto {entry['id']} {year}: "
+                                          f"{e}", file=sys.stderr)
+                                    auto_errors += 1
+                                    item_done = True
+                            else:
+                                try:
+                                    size = Path(tmp).stat().st_size
+                                except OSError:
+                                    size = 0
+                                used += size
+                                print(f"  fetched {size / (1024 * 1024):.1f} MB"
+                                      f"{' (truncated)' if truncated else ''}, "
+                                      f"parsing…", file=sys.stderr, flush=True)
+                                try:
+                                    year_issues = iter_mbox(
+                                        tmp, source=args.source)
+                                except ValueError as e:
+                                    print(f"warning: auto {entry['id']} {year}: "
+                                          f"{e}", file=sys.stderr)
+                                    auto_errors += 1
+                                    year_issues = []
+                                else:
+                                    auto_new += accumulate(
+                                        year_issues,
+                                        relevant_terms=_relevance_terms(
+                                            entry["lore"]))["new"]
+                                finally:
+                                    Path(tmp).unlink(missing_ok=True)
+                                item_done = True
+                                if truncated:
+                                    # The probe carried the newest messages of
+                                    # the window; split by month only for the
+                                    # months it did not reach (and re-check the
+                                    # oldest month, which was cut off).
+                                    covered = [m for m in
+                                               (_issue_month(i, year)
+                                                for i in year_issues) if m]
+                                    month_start = min(covered) if covered else 12
                                     print(f"  year window exceeds {probe_cap} MB; "
-                                          f"splitting {year} by month",
+                                          f"kept probe down to {year}-"
+                                          f"{month_start:02d}, splitting months "
+                                          f"≤ {month_start:02d}",
                                           file=sys.stderr, flush=True)
-                                    item_done = True
-                                    for month in range(1, 13):
+                                    for month in range(month_start, 0, -1):
                                         if budget is not None and used >= budget:
                                             item_done = False
                                             break
@@ -820,34 +907,35 @@ def learn(argv: list[str]) -> int:
                                               f"(≤ {cap_mb} MB)", file=sys.stderr,
                                               flush=True)
                                         try:
-                                            mtmp = fetch_lore_search(
+                                            mtmp, mtrunc = fetch_lore_search(
                                                 mquery,
                                                 full_threads=args.full_threads,
                                                 max_mb=cap_mb,
-                                                progress=_auto_progress)
+                                                progress=_auto_progress,
+                                                keep_partial=True)
                                         except ValueError as me:
                                             mm = str(me)
-                                            if "HTTP 404" in mm or "empty response" in mm:
+                                            if ("HTTP 404" in mm
+                                                    or "empty response" in mm):
                                                 continue
                                             print(f"warning: auto "
                                                   f"{entry['id']} {year}-"
                                                   f"{month:02d}: {me}",
                                                   file=sys.stderr)
                                             auto_errors += 1
-                                            if "exceeds" in mm:
-                                                used += cap_mb * 1024 * 1024
                                             continue
                                         try:
-                                            size = Path(mtmp).stat().st_size
+                                            msize = Path(mtmp).stat().st_size
                                         except OSError:
-                                            size = 0
-                                        used += size
+                                            msize = 0
+                                        used += msize
                                         print(f"  fetched "
-                                              f"{size / (1024 * 1024):.1f} MB, "
+                                              f"{msize / (1024 * 1024):.1f} MB"
+                                              f"{' (truncated)' if mtrunc else ''}, "
                                               f"parsing…", file=sys.stderr,
                                               flush=True)
                                         try:
-                                            issues = iter_mbox(
+                                            m_issues = iter_mbox(
                                                 mtmp, source=args.source)
                                         except ValueError as me:
                                             print(f"warning: auto "
@@ -857,38 +945,11 @@ def learn(argv: list[str]) -> int:
                                             auto_errors += 1
                                         else:
                                             auto_new += accumulate(
-                                                issues,
+                                                m_issues,
                                                 relevant_terms=_relevance_terms(
                                                     entry["lore"]))["new"]
                                         finally:
                                             Path(mtmp).unlink(missing_ok=True)
-                                else:
-                                    print(f"warning: auto {entry['id']} {year}: "
-                                          f"{e}", file=sys.stderr)
-                                    auto_errors += 1
-                                    item_done = True
-                            else:
-                                try:
-                                    size = Path(tmp).stat().st_size
-                                except OSError:
-                                    size = 0
-                                used += size
-                                print(f"  fetched {size / (1024 * 1024):.1f} MB, "
-                                      f"parsing…", file=sys.stderr, flush=True)
-                                try:
-                                    issues = iter_mbox(tmp, source=args.source)
-                                except ValueError as e:
-                                    print(f"warning: auto {entry['id']} {year}: "
-                                          f"{e}", file=sys.stderr)
-                                    auto_errors += 1
-                                else:
-                                    auto_new += accumulate(
-                                        issues,
-                                        relevant_terms=_relevance_terms(
-                                            entry["lore"]))["new"]
-                                finally:
-                                    Path(tmp).unlink(missing_ok=True)
-                                item_done = True
                         else:
                             if entry.get("bugzilla"):
                                 base = entry.get("tracker_base",
@@ -976,9 +1037,10 @@ def learn(argv: list[str]) -> int:
                             print(f"  downloaded {mb} MB…", file=sys.stderr, flush=True)
 
                     try:
-                        tmp = fetch_lore_search(query, full_threads=args.full_threads,
-                                                max_mb=args.max_download_mb,
-                                                progress=_progress)
+                        tmp, _trunc = fetch_lore_search(
+                            query, full_threads=args.full_threads,
+                            max_mb=args.max_download_mb,
+                            progress=_progress)
                         try:
                             size = Path(tmp).stat().st_size
                             print(f"  fetched {size / (1024 * 1024):.1f} MB, parsing…",

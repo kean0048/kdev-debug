@@ -162,7 +162,8 @@ def test_lazy_extraction_distills_unextracted_match(tmp_path, monkeypatch):
         known_issues_db=str(db), no_known_issues=False,
         no_lazy_extract=False, provider=None, base_url=None,
         model=None, api_key=None))
-    monkeypatch.setattr(mod, "fetch_source", lambda row: ("src title", LOG))
+    monkeypatch.setattr(mod, "fetch_source",
+                        lambda row, cache=None: ("src title", LOG))
     monkeypatch.setattr(mod, "extract_issue", lambda client, title, body: {
         "symptom": "sym", "root_cause": "lazy cause",
         "fix": {"commit": "abc1234"}, "log_snippets": [], "confidence": 0.9})

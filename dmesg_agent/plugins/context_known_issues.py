@@ -84,9 +84,10 @@ def _lazy_extract(ctx, store, matches: list[dict], cfg: dict) -> list[dict]:
     except Exception as e:
         print(f"warning: lazy extraction unavailable ({e})", file=sys.stderr)
         return matches
+    thread_cache: dict = {}
     done = 0
     for match in targets:
-        source = fetch_source(match)
+        source = fetch_source(match, cache=thread_cache)
         if not source:
             continue
         title, body = source
@@ -137,30 +138,24 @@ def known_issues(ctx) -> None:
     try:
         with KnownIssueStore(db) as store:
             total = store.count()
-            best: dict[int, dict] = {}
+            queries: list[tuple[str, dict]] = []
             for block in ctx.blocks:
                 text = "\n".join(ctx.lines[block.start - 1:block.end])
                 if not text.strip():
                     continue
                 cls = classify_text("", text[:_MAX_BLOCK_CHARS])
                 core = cls.core or {}
-                for match in store.search(
-                        fingerprint=cls.fingerprint,
-                        fault_classes=cls.fault_classes,
-                        subsystems=cls.subsystems, tokens=cls.tokens,
-                        weights=weights, has_log=cls.has_log,
-                        has_dev=bool(core.get("dev")),
-                        has_codes=bool(core.get("codes")),
-                        version_filter=rhel_version,
-                        limit=top_n):
-                    match = dict(match)
-                    match["block"] = f"L{block.start}-{block.end}"
-                    prev = best.get(match["id"])
-                    if prev is None or match["score"] > prev["score"]:
-                        best[match["id"]] = match
-            matches = sorted(best.values(),
-                             key=lambda m: (m["score"], m["id"]),
-                             reverse=True)[:top_n]
+                queries.append((f"L{block.start}-{block.end}", dict(
+                    fingerprint=cls.fingerprint,
+                    fault_classes=cls.fault_classes,
+                    subsystems=cls.subsystems, tokens=cls.tokens,
+                    has_log=cls.has_log,
+                    has_dev=bool(core.get("dev")),
+                    has_codes=bool(core.get("codes")))))
+            # one store scan for all blocks (search_multi), not one per block
+            matches = store.search_multi(
+                queries, limit=top_n, weights=weights,
+                version_filter=rhel_version) if queries else []
             matches = _lazy_extract(ctx, store, matches, cfg)
     except Exception as e:  # a recall failure must not break diagnosis
         ctx.known_issues_meta = {"status": "error", "store": str(db),

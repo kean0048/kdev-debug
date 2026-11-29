@@ -20,6 +20,7 @@ import json
 import os
 import sqlite3
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -236,6 +237,7 @@ class KnownIssueStore:
         self.db_path = Path(db_path) if db_path else default_store_path()
         self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._conn = sqlite3.connect(str(self.db_path), timeout=30)
+        self._batch_depth = 0
         self._conn.row_factory = sqlite3.Row
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
@@ -271,6 +273,33 @@ class KnownIssueStore:
     def __exit__(self, *exc):
         self.close()
 
+    def _commit(self) -> None:
+        """Commit now unless inside a batch() transaction."""
+        if self._batch_depth == 0:
+            self._conn.commit()
+
+    @contextmanager
+    def batch(self):
+        """Group writes into one transaction (bulk ingest)."""
+        self._batch_depth += 1
+        ok = False
+        try:
+            yield
+            ok = True
+        finally:
+            self._batch_depth -= 1
+            if self._batch_depth == 0:
+                if ok:
+                    self._conn.commit()
+                else:
+                    self._conn.rollback()
+
+    def exists(self, source: str, source_id: str) -> bool:
+        """Cheap idempotency probe (indexed), so re-crawls skip classification."""
+        return self._conn.execute(
+            "SELECT 1 FROM known_issues WHERE source=? AND source_id=? LIMIT 1",
+            (source, source_id)).fetchone() is not None
+
     # ---------------------------------------------------------------- ingest
 
     def upsert(self, *, source: str, source_id: str, url: str, title: str,
@@ -283,6 +312,10 @@ class KnownIssueStore:
         Dedup rules, in order: (source, source_id) idempotency; the same
         normalized patch-series title (v1/v2/v3 + Re:) merges; the same
         structural fingerprint (cross-source) merges. Merged rows collect URLs.
+
+        Fingerprint merge is restricted to signatures with a concrete triage
+        signal (kind=struct, non-empty sig): a words-only or device-only
+        fingerprint would flatten unrelated issues into one row.
         """
         row = self._conn.execute(
             "SELECT id, urls_json FROM known_issues WHERE source=? AND source_id=?",
@@ -302,7 +335,9 @@ class KnownIssueStore:
                     "SELECT id, urls_json, source_date, status, fix_json "
                     "FROM known_issues WHERE series_key=? AND version_tag=? "
                     "LIMIT 1", (series_key, version_tag)).fetchone()
-            if dup is None:
+            core = classification.core or {}
+            if (dup is None and core.get("kind") == "struct"
+                    and core.get("sig")):
                 dup = self._conn.execute(
                     "SELECT id, urls_json, source_date, status, fix_json "
                     "FROM known_issues WHERE fingerprint=? AND version_tag=? "
@@ -333,7 +368,7 @@ class KnownIssueStore:
                 self._conn.execute(
                     f"UPDATE known_issues SET {sets} WHERE id=?",
                     (*updates.values(), dup["id"]))
-                self._conn.commit()
+                self._commit()
             return False
         self._conn.execute(
             "INSERT INTO known_issues(source, source_id, series_key, urls_json, "
@@ -349,7 +384,7 @@ class KnownIssueStore:
              title, root_cause, json.dumps(fix, ensure_ascii=False),
              float(confidence), str(source_date or "")[:40],
              str(version_tag or "")[:40], status, _now()))
-        self._conn.commit()
+        self._commit()
         return True
 
     # ---------------------------------------------------------------- cursor
@@ -365,7 +400,7 @@ class KnownIssueStore:
             "ON CONFLICT(source) DO UPDATE SET watermark=excluded.watermark, "
             "updated_at=excluded.updated_at",
             (source, str(watermark), _now()))
-        self._conn.commit()
+        self._commit()
 
     # ---------------------------------------------------------------- query
 
@@ -418,13 +453,23 @@ class KnownIssueStore:
                weights: dict | None = None, has_log: bool = False,
                has_dev: bool = False, has_codes: bool = False,
                version_filter: str | None = None) -> list[dict]:
-        """Recall known issues for a live diagnosis, scored for THIS problem.
+        """Recall known issues for one live problem (single-query wrapper)."""
+        return self.search_multi(
+            [("", dict(fingerprint=fingerprint, fault_classes=fault_classes,
+                       subsystems=subsystems, tokens=tokens, has_log=has_log,
+                       has_dev=has_dev, has_codes=has_codes))],
+            limit=limit, weights=weights, version_filter=version_filter)
 
-        Every candidate starts at `base`; weights from the config file add
-        match evidence (exact fingerprint / class / subsystem / token
-        similarity / log line / device or error codes) and record quality
-        (known fix pointer / fixed tracker bug / patch / tracker report /
-        recency). The score is transient: the next diagnosis scores anew.
+    def search_multi(self, queries: list[tuple[str, dict]], *, limit: int = 5,
+                     weights: dict | None = None,
+                     version_filter: str | None = None) -> list[dict]:
+        """Score several query blocks against the store in ONE table scan.
+
+        `queries` is a list of (tag, params) — params carry fingerprint /
+        fault_classes / subsystems / tokens / has_log / has_dev / has_codes.
+        Each row is read and JSON-parsed once, then scored against every
+        query; the best query wins (its tag lands in `block`). A diagnosis
+        with N blocks therefore costs one scan, not N.
         """
         w = dict(DEFAULT_MATCH_WEIGHTS)
         if weights:
@@ -436,18 +481,26 @@ class KnownIssueStore:
                         pass
         # Generic triage buckets (warning/fault/driver/…) are not a real
         # similarity signal; matching on them would inject unrelated issues.
-        q_classes = {str(x) for x in (fault_classes or ())
-                     if x and x not in _GENERIC_CLASSES}
-        q_subs = {str(x) for x in (subsystems or ())
-                  if x and x != "unclassified"}
-        q_tokens = {str(t).lower() for t in (tokens or ()) if t}
+        parsed = []
+        for tag, q in queries:
+            parsed.append((
+                tag,
+                str(q.get("fingerprint") or ""),
+                {str(x) for x in (q.get("fault_classes") or ())
+                 if x and x not in _GENERIC_CLASSES},
+                {str(x) for x in (q.get("subsystems") or ())
+                 if x and x != "unclassified"},
+                {str(t).lower() for t in (q.get("tokens") or ()) if t},
+                bool(q.get("has_log")),
+                bool(q.get("has_dev")) or bool(q.get("has_codes")),
+            ))
         now_year = datetime.now(timezone.utc).year
         rows = self._conn.execute(
             "SELECT id, source, source_id, urls_json, subsystem, fault_class, "
             "fingerprint, tokens_json, title, symptom, root_cause, fix_json, "
             "confidence, log_snippets_json, extracted, source_date, version_tag, "
             "status, ingested_at FROM known_issues ORDER BY id DESC").fetchall()
-        out: list[dict] = []
+        best: dict[int, dict] = {}
         for row in rows:
             # Versioned documentation (e.g. RHEL known/fixed issues) is only
             # eligible for an exact product-version match. Never mix 10.2 with
@@ -455,63 +508,73 @@ class KnownIssueStore:
             if row["version_tag"] and row["version_tag"] != version_filter:
                 continue
             row_tokens = set(json.loads(row["tokens_json"]))
-            sim = (len(q_tokens & row_tokens) / len(q_tokens | row_tokens)
-                   if q_tokens and row_tokens else 0.0)
-            exact = bool(fingerprint) and row["fingerprint"] == fingerprint
-            same_class = row["fault_class"] in q_classes
-            same_sub = row["subsystem"] in q_subs
-            # A bare subsystem overlap is too weak, but with some token
-            # overlap it is still a plausible lead.
-            if not (exact or same_class or sim >= 0.20
-                    or (same_sub and sim >= 0.15)):
-                continue
-            score = w["base"]
-            why: list[str] = []
-            if exact:
-                score += w["exact_fingerprint"]
-                why.append("exact fingerprint")
-            if same_class:
-                score += w["same_fault_class"]
-                why.append(f"same fault class ({row['fault_class']})")
-            if same_sub:
-                score += w["same_subsystem"]
-                why.append("same subsystem")
-            if sim > 0:
-                score += w["token_similarity"] * sim
-                why.append(f"token similarity {sim:.2f}")
-            if has_log:
-                score += w["log_line"]
-                why.append("log evidence")
-            if has_dev or has_codes:
-                score += w["device_or_codes"]
-                why.append("device/error-code evidence")
             fix = json.loads(row["fix_json"])
-            if fix.get("commit"):
-                score += w["fix_pointer"]
-                why.append("known fix commit")
-            if row["version_tag"]:
-                why.append(f"version {row['version_tag']}")
-            if row["status"] == "fixed":
-                score += w["fixed_bug"]
-                why.append("fixed issue")
-            title_lower = str(row["title"]).lower().lstrip()
-            if title_lower.startswith(("[patch", "re: [patch")):
-                score += w["patch"]
-                why.append("patch")
-            source = str(row["source"])
-            if source.startswith(("bugzilla:", "gitlab:", "redhat-docs")) \
-                    or source == "launchpad":
-                score += w["tracker_report"]
-                why.append("tracker/doc report")
-            date_text = row["source_date"]
-            try:
-                age = max(0, now_year - datetime.fromisoformat(date_text).year)
-                freshness = max(0.0, 1.0 - age / 5.0)
-            except (TypeError, ValueError):
-                freshness = 0.0
-            if freshness > 0:
-                score += w["recency"] * freshness
-                why.append("recent")
+            top = None  # (score, sim, why, tag)
+            for tag, fingerprint, q_classes, q_subs, q_tokens, has_log, \
+                    has_dev_codes in parsed:
+                sim = (len(q_tokens & row_tokens) / len(q_tokens | row_tokens)
+                       if q_tokens and row_tokens else 0.0)
+                exact = bool(fingerprint) and row["fingerprint"] == fingerprint
+                same_class = row["fault_class"] in q_classes
+                same_sub = row["subsystem"] in q_subs
+                # A bare subsystem overlap is too weak, but with some token
+                # overlap it is still a plausible lead.
+                if not (exact or same_class or sim >= 0.20
+                        or (same_sub and sim >= 0.15)):
+                    continue
+                score = w["base"]
+                why: list[str] = []
+                if exact:
+                    score += w["exact_fingerprint"]
+                    why.append("exact fingerprint")
+                if same_class:
+                    score += w["same_fault_class"]
+                    why.append(f"same fault class ({row['fault_class']})")
+                if same_sub:
+                    score += w["same_subsystem"]
+                    why.append("same subsystem")
+                if sim > 0:
+                    score += w["token_similarity"] * sim
+                    why.append(f"token similarity {sim:.2f}")
+                if has_log:
+                    score += w["log_line"]
+                    why.append("log evidence")
+                if has_dev_codes:
+                    score += w["device_or_codes"]
+                    why.append("device/error-code evidence")
+                if fix.get("commit"):
+                    score += w["fix_pointer"]
+                    why.append("known fix commit")
+                if row["version_tag"]:
+                    why.append(f"version {row['version_tag']}")
+                if row["status"] == "fixed":
+                    score += w["fixed_bug"]
+                    why.append("fixed issue")
+                title_lower = str(row["title"]).lower().lstrip()
+                if title_lower.startswith(("[patch", "re: [patch")):
+                    score += w["patch"]
+                    why.append("patch")
+                source = str(row["source"])
+                if source.startswith(("bugzilla:", "gitlab:", "redhat-docs")) \
+                        or source == "launchpad":
+                    score += w["tracker_report"]
+                    why.append("tracker/doc report")
+                date_text = row["source_date"]
+                try:
+                    age = max(0,
+                              now_year
+                              - datetime.fromisoformat(date_text).year)
+                    freshness = max(0.0, 1.0 - age / 5.0)
+                except (TypeError, ValueError):
+                    freshness = 0.0
+                if freshness > 0:
+                    score += w["recency"] * freshness
+                    why.append("recent")
+                if top is None or score > top[0]:
+                    top = (score, sim, why, tag)
+            if top is None:
+                continue
+            score, sim, why, tag = top
             d = dict(row)
             d["urls"] = json.loads(d.pop("urls_json"))
             d["tokens"] = json.loads(d.pop("tokens_json"))
@@ -520,8 +583,11 @@ class KnownIssueStore:
             d["similarity"] = round(sim, 3)
             d["score"] = round(score, 3)
             d["match"] = ", ".join(why)
-            out.append(d)
-        out.sort(key=lambda d: (d["score"], d["id"]), reverse=True)
+            if tag:
+                d["block"] = tag
+            best[row["id"]] = d
+        out = sorted(best.values(), key=lambda d: (d["score"], d["id"]),
+                     reverse=True)
         return out[:max(1, limit)]
 
     @staticmethod
@@ -547,7 +613,7 @@ class KnownIssueStore:
              json.dumps([str(s)[:200] for s in (log_snippets or [])[:4]],
                         ensure_ascii=False),
              max(0.0, min(1.0, float(confidence or 0.0))), _now(), model, issue_id))
-        self._conn.commit()
+        self._commit()
 
     def count(self) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM known_issues").fetchone()[0]

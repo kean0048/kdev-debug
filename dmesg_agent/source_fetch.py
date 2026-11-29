@@ -50,10 +50,13 @@ def _message_body(msg) -> str:
         return ""
 
 
-def _fetch_lore(row: dict) -> tuple[str, str] | None:
+def _fetch_lore(row: dict, cache: dict | None = None
+                ) -> tuple[str, str] | None:
     source_id = str(row.get("source_id") or "").strip()
     if not source_id:
         return None
+    if cache is not None and source_id in cache:
+        return cache[source_id]
     # Always use the official archive and construct the thread URL from the
     # message-id; never fetch an arbitrary URL from a shared store.
     thread_url = ("https://lore.kernel.org/all/"
@@ -69,19 +72,28 @@ def _fetch_lore(row: dict) -> tuple[str, str] | None:
         raw = gzip.decompress(raw)
     fd, tmp = tempfile.mkstemp(suffix=".mbox")
     Path(tmp).write_bytes(raw)
+    found: tuple[str, str] | None = None
     try:
         box = mailbox.mbox(tmp, create=False)
         try:
             for msg in box:
                 mid = (msg.get("Message-ID") or "").strip().strip("<>")
-                if mid and mid == source_id:
-                    title = _decode_subject(msg.get("Subject") or "")
-                    return title or str(row.get("title") or ""), _message_body(msg)
+                if not mid:
+                    continue
+                title = _decode_subject(msg.get("Subject") or "")
+                entry = (title or str(row.get("title") or ""),
+                         _message_body(msg))
+                # A thread download serves every message it carries: rows from
+                # the same thread (report + fix patch) must not re-fetch.
+                if cache is not None:
+                    cache[mid] = entry
+                if mid == source_id and found is None:
+                    found = entry
         finally:
             box.close()
     finally:
         Path(tmp).unlink(missing_ok=True)
-    return None
+    return found
 
 
 def _fetch_bugzilla(row: dict) -> tuple[str, str] | None:
@@ -137,8 +149,13 @@ def _fetch_gitlab(row: dict) -> tuple[str, str] | None:
             str(data.get("description") or ""))
 
 
-def fetch_source(row: dict) -> tuple[str, str] | None:
-    """Fetch (title, body) for a stored record; None on any failure."""
+def fetch_source(row: dict, cache: dict | None = None
+                 ) -> tuple[str, str] | None:
+    """Fetch (title, body) for a stored record; None on any failure.
+
+    `cache` (optional, caller-scoped) lets one lore thread download serve
+    every message-id it carries within a single run.
+    """
     source = str(row.get("source") or "")
     try:
         if source.startswith("bugzilla:"):
@@ -148,7 +165,7 @@ def fetch_source(row: dict) -> tuple[str, str] | None:
         if source.startswith("gitlab:"):
             return _fetch_gitlab(row)
         if source.startswith("lore"):
-            return _fetch_lore(row)
+            return _fetch_lore(row, cache)
     except Exception:
         return None
     return None
