@@ -105,10 +105,34 @@ def _normalize(text: str) -> str:
     return text
 
 
-def evidence_fingerprint(quotes: list[str]) -> Fingerprint:
-    """Structural fingerprint from verbatim log lines (deterministic)."""
+def signature_hits(text: str) -> list[tuple[int, str]]:
+    """First-hit (position, name) of every triage signature, in text order.
+
+    The one pass that both `evidence_fingerprint` and the caller's L2
+    ordering share: running every SIGNATURES pattern twice over the same
+    text was most of `classify_text`'s cost.
+    """
+    hits: list[tuple[int, str]] = []
+    for name, pat in SIGNATURES:
+        m = pat.search(text or "")
+        if m:
+            hits.append((m.start(), name))
+    hits.sort()
+    return hits
+
+
+def evidence_fingerprint(quotes: list[str],
+                         hits: list[tuple[int, str]] | None = None) -> Fingerprint:
+    """Structural fingerprint from verbatim log lines (deterministic).
+
+    `hits` is an optional precomputed `signature_hits(text)` for `quotes`
+    (joined by newlines) so a caller that also needs the ordering does not
+    pay for the pattern scan twice.
+    """
     text = "\n".join(quotes)
-    sig = sorted({name for name, pat in SIGNATURES if pat.search(text)})
+    if hits is None:
+        hits = signature_hits(text)
+    sig = sorted({name for _pos, name in hits})
     devices = sorted({m.group(1).lower() for m in _DEV_RE.finditer(text)})
     codes: set[str] = set()
     for m in _CODE_RE.finditer(text):

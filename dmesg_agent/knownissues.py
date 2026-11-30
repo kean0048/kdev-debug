@@ -26,10 +26,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .config import DEFAULT_MATCH_WEIGHTS
-from .knowledge import evidence_fingerprint
+from .knowledge import evidence_fingerprint, signature_hits
 from .paths import data_dir
 from .playbooks import SIGNATURE_TO_SUBSYSTEM, subsystems_from_text
-from .triage import SIGNATURES
 
 MAX_TOKENS = 40
 TITLE_LEN = 140
@@ -87,17 +86,6 @@ def is_noise_issue(title: str, body: str, classification: Classification) -> boo
     return False
 
 
-def _ordered_signatures(text: str) -> list[str]:
-    """Signature names in order of first appearance (subject/first line wins)."""
-    hits: list[tuple[int, str]] = []
-    for name, pat in SIGNATURES:
-        m = pat.search(text or "")
-        if m:
-            hits.append((m.start(), name))
-    hits.sort()
-    return [name for _, name in hits]
-
-
 def series_key(title: str) -> str:
     """Normalize a patch-series title so v1/v2/v3 and Re: mails collapse.
 
@@ -140,9 +128,11 @@ def classify_text(title: str, body: str = "") -> Classification:
     same signature/fingerprint space a live dmesg does.
     """
     full = "\n".join(x for x in (title, body) if x)
-    fp = evidence_fingerprint([full])
+    # one SIGNATURES pass feeds both the fingerprint and the L2 ordering
+    hits = signature_hits(full)
+    fp = evidence_fingerprint([full], hits=hits)
     core = fp.core or {}
-    ordered = _ordered_signatures(full)
+    ordered = [name for _pos, name in hits]
     # Primary class follows the FIRST signal in the text (usually the subject /
     # first log line). A patch thread may quote an unrelated "Failed to start"
     # line later; that stays as a secondary label, not the primary class.
@@ -496,9 +486,9 @@ class KnownIssueStore:
             ))
         now_year = datetime.now(timezone.utc).year
         rows = self._conn.execute(
-            "SELECT id, source, source_id, urls_json, subsystem, fault_class, "
+            "SELECT id, source, source_id, subsystem, fault_class, "
             "fingerprint, tokens_json, title, symptom, root_cause, fix_json, "
-            "confidence, log_snippets_json, extracted, source_date, version_tag, "
+            "confidence, extracted, source_date, version_tag, "
             "status, ingested_at FROM known_issues ORDER BY id DESC").fetchall()
         best: dict[int, dict] = {}
         for row in rows:
@@ -507,13 +497,15 @@ class KnownIssueStore:
             # 10.3, and never inject versioned docs when the version is unknown.
             if row["version_tag"] and row["version_tag"] != version_filter:
                 continue
-            row_tokens = set(json.loads(row["tokens_json"]))
-            fix = json.loads(row["fix_json"])
+            row_token_list = json.loads(row["tokens_json"])
+            row_tokens = set(row_token_list)
+            fix = None  # parsed on the first matching query only
             top = None  # (score, sim, why, tag)
             for tag, fingerprint, q_classes, q_subs, q_tokens, has_log, \
                     has_dev_codes in parsed:
-                sim = (len(q_tokens & row_tokens) / len(q_tokens | row_tokens)
-                       if q_tokens and row_tokens else 0.0)
+                inter = len(q_tokens & row_tokens)
+                union = len(q_tokens) + len(row_tokens) - inter
+                sim = inter / union if inter and union else 0.0
                 exact = bool(fingerprint) and row["fingerprint"] == fingerprint
                 same_class = row["fault_class"] in q_classes
                 same_sub = row["subsystem"] in q_subs
@@ -522,6 +514,8 @@ class KnownIssueStore:
                 if not (exact or same_class or sim >= 0.20
                         or (same_sub and sim >= 0.15)):
                     continue
+                if fix is None:
+                    fix = json.loads(row["fix_json"])
                 score = w["base"]
                 why: list[str] = []
                 if exact:
@@ -576,16 +570,30 @@ class KnownIssueStore:
                 continue
             score, sim, why, tag = top
             d = dict(row)
-            d["urls"] = json.loads(d.pop("urls_json"))
-            d["tokens"] = json.loads(d.pop("tokens_json"))
-            d["fix"] = json.loads(d.pop("fix_json"))
-            d["log_snippets"] = json.loads(d.pop("log_snippets_json"))
+            d.pop("tokens_json")
+            d.pop("fix_json")
+            d["tokens"] = row_token_list
+            d["fix"] = fix
             d["similarity"] = round(sim, 3)
             d["score"] = round(score, 3)
             d["match"] = ", ".join(why)
             if tag:
                 d["block"] = tag
             best[row["id"]] = d
+        # The bulky blobs (urls, log snippets) are only needed for the few
+        # rows that matched: fetch them in one go instead of every row.
+        if best:
+            ids = list(best)
+            placeholders = ",".join("?" * len(ids))
+            for r in self._conn.execute(
+                    "SELECT id, urls_json, log_snippets_json FROM known_issues "
+                    f"WHERE id IN ({placeholders})", ids):
+                best[r["id"]]["urls"] = json.loads(r["urls_json"])
+                best[r["id"]]["log_snippets"] = json.loads(
+                    r["log_snippets_json"])
+            for d in best.values():
+                d.setdefault("urls", [])
+                d.setdefault("log_snippets", [])
         out = sorted(best.values(), key=lambda d: (d["score"], d["id"]),
                      reverse=True)
         return out[:max(1, limit)]
