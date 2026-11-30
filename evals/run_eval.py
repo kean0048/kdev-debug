@@ -248,8 +248,11 @@ def run_case(case_dir: Path, client, triage: bool = True,
         blocks_text = log_text  # A/B: hand the whole log over, no prefilter
     bundle = RawBundle(dmesg_text=log_text, kernel_version="eval", distro="eval", source="eval")
     try:
+        # retries=1 mirrors the CLI default: a validation failure (fabricated
+        # quote, uncovered signal) gets one feedback retry in production, so
+        # the benchmark must not measure a stricter pipeline than users get.
         result, raw = run_analysis(client, bundle, blocks_text, "", lines,
-                                   retries=0, required_signals=required_signals)
+                                   retries=1, required_signals=required_signals)
     except LLMError as e:
         # one transient endpoint failure must not abort the whole benchmark
         return _finish({"status": "MISSED", "severity_ok": False, "evidence_ok": False,

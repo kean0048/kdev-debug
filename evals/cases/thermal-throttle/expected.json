@@ -2,9 +2,19 @@
   "id": "thermal-throttle",
   "description": "CPU thermal throttling escalating to a critical-temperature shutdown",
   "expect": {
-    "subsystem": ["thermal"],
-    "severity": ["medium", "high"],
-    "any_keywords": ["thermal", "throttl", "temperature"],
+    "subsystem": [
+      "thermal"
+    ],
+    "severity": [
+      "medium",
+      "high",
+      "critical"
+    ],
+    "any_keywords": [
+      "thermal",
+      "throttl",
+      "temperature"
+    ],
     "must_not_dismiss": []
   }
 }

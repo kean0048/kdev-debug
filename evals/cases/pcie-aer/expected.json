@@ -1,10 +1,18 @@
 {
   "id": "pcie-aer",
-  "description": "PCIe AER corrected errors from the root port",
+  "description": "Single corrected PCIe AER error from the root port (informational; repeated errors would be a degradation warning)",
   "expect": {
-    "subsystem": ["hardware"],
-    "severity": ["medium", "high"],
-    "any_keywords": ["aer", "pcie"],
+    "subsystem": [
+      "hardware"
+    ],
+    "severity": [
+      "low",
+      "medium"
+    ],
+    "any_keywords": [
+      "aer",
+      "pcie"
+    ],
     "must_not_dismiss": []
   }
 }
