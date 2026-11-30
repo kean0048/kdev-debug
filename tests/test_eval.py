@@ -161,3 +161,16 @@ def test_dump_writes_raw_results(tmp_path):
     data = json.loads(files[0].read_text())
     assert data["row"]["status"] == "DETECTED"
     assert data["result"]["findings"]
+
+
+def test_knowledge_db_injects_recall(tmp_path, capsys):
+    from evals.make_kb_fixture import build
+    from evals.run_eval import main
+    db = tmp_path / "kb.db"
+    assert build(db) >= 5
+    assert main(["--only", "nfs-timeout", "--knowledge-db", str(db), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["metrics"]["cases"] == 1
+    assert data["metrics"]["kb_cases_with_matches"] == 1
+    assert data["cases"]["nfs-timeout"]["kb_matches"] >= 1
+    assert "kb_usage_entries" in data["metrics"]

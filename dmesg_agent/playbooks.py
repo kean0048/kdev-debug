@@ -38,7 +38,7 @@ SIGNATURE_TO_SUBSYSTEM = {
     "nvme": "storage", "ata": "storage", "io-error": "storage", "fs-error": "storage",
     "gpu-amd": "gpu", "gpu-nvidia": "gpu", "gpu-nouveau": "gpu",
     "thermal": "thermal",
-    "net-link": "network", "net-ddos": "network",
+    "net-link": "network", "net-ddos": "network", "nfs": "network",
     "lockup": "locking", "hung-task": "locking", "call-trace": "locking",
     "mce": "hardware", "edac": "hardware", "pcie-aer": "hardware", "fault": "hardware",
     "usb": "usb",

@@ -46,12 +46,18 @@ SCORING_START = "2026-W48"  # first week a scorecard was recorded
 _MAX_POINTS = {"architecture": 10.0, "accuracy": 10.0, "improvement": 10.0}
 
 _CATEGORY_MAP = [
-    ("storage", ("storage", "nvme", "disk", "ext4", "xfs", "btrfs", "sata", "i/o")),
+    ("storage", ("storage", "nvme", "disk", "ext4", "xfs", "btrfs", "sata", "i/o", "nfs")),
     ("memory", ("memory", "oom", "swap")),
     ("gpu", ("gpu", "drm", "amdgpu", "nvidia", "nouveau")),
-    ("network", ("network", "net", "eth", "wlan", "wifi", "tcp")),
+    ("network", ("network", "net", "eth", "wlan", "wifi", "tcp", "nfs")),
     ("locking", ("locking", "lockup", "hung", "rcu", "deadlock", "sched")),
     ("service", ("service", "systemd", "userspace")),
+    ("hardware", ("hardware", "mce", "edac", "aer")),
+    ("security", ("security", "selinux", "apparmor", "avc")),
+    ("disk-space", ("disk-space", "enospc")),
+    ("usb", ("usb", "xhci")),
+    ("thermal", ("thermal", "temperature")),
+    ("firmware", ("firmware", "microcode")),
 ]
 
 

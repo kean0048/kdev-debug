@@ -43,6 +43,8 @@ SIGNATURES: list[tuple[str, re.Pattern]] = [
         ("gpu-nouveau", r"nouveau.*(error|fault|gr \d)"),
         ("usb", r"usb .*(disconnect|reset|error)|xhci.*(died|error|timeout)|hub .*(disconnect|error)"),
         ("net-link", r"link is (down|up)|NIC Link is (Down|Up)"),
+        ("nfs", r"nfs: server \S+ (?:not responding|timed out)|"
+                r"NFS: server \S+ not responding"),
         ("net-ddos", r"possible SYN flooding|TCP: request_sock"),
         ("security", r"audit:.*denied|apparmor.*DENIED|avc:\s*denied"),
         ("firmware", r"(Direct-)?[Ff]irmware load.*(?:fail|error)|failed to load"),
@@ -90,6 +92,7 @@ COVERAGE_SIGNALS: dict[str, tuple[str, ...]] = {
     "gpu-nouveau": ("nouveau", "gpu"),
     "usb": ("usb", "xhci", "hid"),
     "net-link": ("link", "nic", "network", "ethernet"),
+    "nfs": ("nfs", "network", "server", "timeout"),
     "net-ddos": ("syn flood", "ddos", "network"),
     "security": ("audit", "apparmor", "selinux", "avc", "denied", "security"),
     "firmware": ("firmware", "microcode"),

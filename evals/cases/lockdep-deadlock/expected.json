@@ -1,0 +1,10 @@
+{
+  "id": "lockdep-deadlock",
+  "description": "lockdep reports a possible circular locking dependency (deadlock risk)",
+  "expect": {
+    "subsystem": ["locking"],
+    "severity": ["medium", "high"],
+    "any_keywords": ["deadlock", "locking", "circular", "lock"]
+  },
+  "must_not_dismiss": []
+}

@@ -1,0 +1,10 @@
+{
+  "id": "page-alloc-failure",
+  "description": "Kernel page allocation failure from memory fragmentation under pressure",
+  "expect": {
+    "subsystem": ["memory"],
+    "severity": ["medium", "high"],
+    "any_keywords": ["allocation", "memory", "order", "fragmentation"]
+  },
+  "must_not_dismiss": []
+}

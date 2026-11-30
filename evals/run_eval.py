@@ -59,7 +59,9 @@ sys.path.insert(0, str(HERE.parent))
 from dmesg_agent.analyze import run_analysis  # noqa: E402
 from dmesg_agent.collectors.base import RawBundle  # noqa: E402
 from dmesg_agent.config import load_config  # noqa: E402
+from dmesg_agent.knownissues import classify_text  # noqa: E402
 from dmesg_agent.llm import Client, LLMError  # noqa: E402
+from dmesg_agent.prompts import render_known_issues  # noqa: E402
 from dmesg_agent.triage import COVERAGE_SIGNALS, find_blocks, render_blocks  # noqa: E402
 from dmesg_agent.verify import verify_result  # noqa: E402
 
@@ -180,7 +182,7 @@ _SIG_TO = [
     (r"failed to start|main process exited|entered failed state", "service", "failed systemd unit", ["systemd", "failed"]),
     (r"no space left|enospc", "disk-space", "filesystem full: no space left", ["space"]),
     (r"xhci.*unknown stream ring|transfer event.*unknown stream", "usb", "USB xHCI stream-ring anomaly", ["xhci", "usb"]),
-    (r"pcieport.*aer|pcie bus error", "hardware", "PCIe AER error", ["aer", "pcie"]),
+    (r"pcieport.*aer|pcie bus error", "hardware", "PCIe AER error", ["aer", "pcie"], "medium"),
     (r"edac mc.*\bue\b", "hardware", "EDAC uncorrected ECC error", ["edac", "ecc"]),
     (r"machine check|mce: \[hardware error\]", "hardware", "Machine check hardware error", ["machine check", "hardware"]),
     (r"temperature above threshold|thermal.*throttl|critical temperature", "thermal", "thermal throttling / overheating", ["thermal", "temperature"]),
@@ -192,6 +194,11 @@ _SIG_TO = [
     (r"firmware load.*failed", "firmware", "Firmware load failed", ["firmware", "failed"]),
     (r"dpkg: error processing|post-installation script", "package", "dpkg package configure failure", ["dpkg", "package"]),
     (r"core dumped|general protection fault", "userspace", "application core dump / segfault", ["core dump", "segfault"]),
+    (r"nfs: server .* not responding", "network", "NFS server not responding; client I/O stalled", ["nfs", "server"]),
+    (r"circular locking|deadlock", "locking", "possible lock deadlock (circular dependency)", ["deadlock", "locking"]),
+    (r"edac mc\d+: \d+ ce ", "hardware", "repeated corrected ECC (EDAC CE) errors from one DIMM", ["edac", "corrected", "ecc"], "medium"),
+    (r"page allocation failure", "memory", "kernel page allocation failure (memory fragmentation)", ["allocation", "memory"]),
+    (r"avc:\s*denied|apparmor.*denied", "security", "SELinux AppArmor denial blocked a service", ["denied", "avc", "selinux"]),
 ]
 
 
@@ -204,13 +211,15 @@ class StubClient:
     def chat(self, messages, retries: int = 0, stream_cb=None):
         blob = _norm("\n".join(self._lines))
         findings = []
-        for rx, sub, title, kws in _SIG_TO:
+        for entry in _SIG_TO:
+            rx, sub, title, kws = entry[:4]
+            severity = entry[4] if len(entry) > 4 else "high"
             if re.search(rx, blob):  # rx patterns are lowercase; blob is normalized
                 quote = next((l for l in self._lines if re.search(rx, l, re.IGNORECASE)), "")
                 if not quote:
                     continue  # blob matched across collapsed line breaks; no verbatim quote
                 findings.append({
-                    "title": title, "subsystem": sub, "severity": "high",
+                    "title": title, "subsystem": sub, "severity": severity,
                     "severity_explanation": "stub", "root_cause_hypothesis": title,
                     "evidence": [{"line": self._lines.index(quote) + 1,
                                   "quote": quote, "why": "stub"}],
@@ -220,13 +229,63 @@ class StubClient:
                            "inconclusive_concerns": [], "dismissed_concerns": []})
 
 
+def _kb_context(store, lines: list[str], spans: list[tuple[int, int, str]]
+                ) -> tuple[str, int]:
+    """Known-issue recall text for this case (same scoring as diagnosis)."""
+    queries: list[tuple[str, dict]] = []
+    for start, end, tag in spans:
+        text = "\n".join(lines[start - 1:end])[:20_000]
+        if not text.strip():
+            continue
+        cls = classify_text("", text)
+        core = cls.core or {}
+        queries.append((tag, dict(
+            fingerprint=cls.fingerprint, fault_classes=cls.fault_classes,
+            subsystems=cls.subsystems, tokens=cls.tokens,
+            has_log=cls.has_log, has_dev=bool(core.get("dev")),
+            has_codes=bool(core.get("codes")))))
+    if not queries:
+        return "", 0
+    matches = store.search_multi(queries, limit=10)
+    if not matches:
+        return "", 0
+    return render_known_issues(matches), len(matches)
+
+
 def run_case(case_dir: Path, client, triage: bool = True,
-             dump_dir: Path | None = None) -> dict:
+             dump_dir: Path | None = None, kb_store=None) -> dict:
     log_text = (case_dir / "log.txt").read_text()
     expect = json.loads((case_dir / "expected.json").read_text())
     lines = log_text.splitlines()
 
+    required_signals = None
+    spans: list[tuple[int, int, str]] = [(1, len(lines), "whole-log")]
+    if triage:
+        blocks = find_blocks(lines)
+        blocks_text = render_blocks(lines, blocks)
+        spans = [(b.start, b.end, f"L{b.start}-{b.end}") for b in blocks]
+        names = {name for block in blocks for name in block.names}
+        required_signals = {name: keywords
+                            for name, keywords in COVERAGE_SIGNALS.items()
+                            if name in names} or None
+    else:
+        blocks_text = log_text  # A/B: hand the whole log over, no prefilter
+
+    kb_text, kb_matches = ("", 0)
+    if kb_store is not None:
+        try:
+            kb_text, kb_matches = _kb_context(kb_store, lines, spans)
+        except Exception as e:  # recall failure must not break the benchmark
+            print(f"warning: {case_dir.name}: knowledge recall failed ({e})",
+                  file=sys.stderr)
+
     def _finish(row: dict, result=None) -> dict:
+        row.setdefault("kb_matches", kb_matches)
+        usage = [u for u in ((result or {}).get("known_issue_usage") or [])
+                 if isinstance(u, dict)]
+        row.setdefault("kb_usage", len(usage))
+        row.setdefault("kb_applied", sum(
+            1 for u in usage if str(u.get("used", "")).lower() == "applied"))
         # --dump writes the raw model answer + score for post-mortem: the
         # status alone cannot tell "wrong subsystem string" from "not found".
         if dump_dir is not None:
@@ -236,23 +295,14 @@ def run_case(case_dir: Path, client, triage: bool = True,
                            indent=2))
         return row
 
-    required_signals = None
-    if triage:
-        blocks = find_blocks(lines)
-        blocks_text = render_blocks(lines, blocks)
-        names = {name for block in blocks for name in block.names}
-        required_signals = {name: keywords
-                            for name, keywords in COVERAGE_SIGNALS.items()
-                            if name in names} or None
-    else:
-        blocks_text = log_text  # A/B: hand the whole log over, no prefilter
     bundle = RawBundle(dmesg_text=log_text, kernel_version="eval", distro="eval", source="eval")
     try:
         # retries=1 mirrors the CLI default: a validation failure (fabricated
         # quote, uncovered signal) gets one feedback retry in production, so
         # the benchmark must not measure a stricter pipeline than users get.
         result, raw = run_analysis(client, bundle, blocks_text, "", lines,
-                                   retries=1, required_signals=required_signals)
+                                   retries=1, required_signals=required_signals,
+                                   known_issues_text=kb_text)
     except LLMError as e:
         # one transient endpoint failure must not abort the whole benchmark
         return _finish({"status": "MISSED", "severity_ok": False, "evidence_ok": False,
@@ -287,6 +337,10 @@ def aggregate(rows: dict[str, dict]) -> dict:
         "dismissal_rate": round(sum(r["dismissal_ok"] for r in rows.values()) / n, 3),
         "dismissed_as_benign": sum(1 for r in rows.values()
                                    if r.get("dismissed_as_benign")),
+        "kb_cases_with_matches": sum(1 for r in rows.values()
+                                     if r.get("kb_matches")),
+        "kb_usage_entries": sum(r.get("kb_usage", 0) for r in rows.values()),
+        "kb_usage_applied": sum(r.get("kb_applied", 0) for r in rows.values()),
         "noise_rate": round(emitted / expected_total, 2),
     }
 
@@ -307,6 +361,9 @@ def main(argv=None) -> int:
     ap.add_argument("--dump", metavar="DIR",
                     help="write each case's raw model result and score to DIR "
                          "(post-mortem of misses)")
+    ap.add_argument("--knowledge-db", metavar="PATH",
+                    help="A/B: recall known issues from this store into each "
+                         "case's prompt (kb_usage_* metrics quantify the effect)")
     args = ap.parse_args(argv)
 
     cases = sorted([p for p in CASES.iterdir() if (p / "expected.json").exists()])
@@ -325,6 +382,11 @@ def main(argv=None) -> int:
                           provider=args.provider)
         client = Client(cfg)
 
+    kb_store = None
+    if args.knowledge_db:
+        from dmesg_agent.knownissues import KnownIssueStore
+        kb_store = KnownIssueStore(args.knowledge_db)
+
     def make_client(case):
         if args.live:
             return client
@@ -337,7 +399,8 @@ def main(argv=None) -> int:
               file=sys.stderr, flush=True)
         started = time.monotonic()
         row = run_case(case, make_client(case),
-                       dump_dir=Path(args.dump) if args.dump else None)
+                       dump_dir=Path(args.dump) if args.dump else None,
+                       kb_store=kb_store)
         print(f"[{idx}/{len(cases)}] {case.name}: {row['status']} "
               f"({time.monotonic() - started:.0f}s) — {row.get('detail', '')[:90]}",
               file=sys.stderr, flush=True)
@@ -350,9 +413,12 @@ def main(argv=None) -> int:
     metrics = aggregate(rows)
     ab_metrics = None
     if args.ab:
-        ab_rows = {case.name: run_case(case, make_client(case), triage=False)
+        ab_rows = {case.name: run_case(case, make_client(case), triage=False,
+                                       kb_store=kb_store)
                    for case in cases}
         ab_metrics = aggregate(ab_rows)
+    if kb_store is not None:
+        kb_store.close()
     if args.json:
         payload = {"metrics": metrics, "cases": rows}
         if ab_metrics is not None:

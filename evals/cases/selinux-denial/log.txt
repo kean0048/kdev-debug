@@ -1,0 +1,3 @@
+[  900.000000] audit: type=1400 audit(1764147605.123:456): avc:  denied  { read } for  pid=1234 comm="httpd" name="secret.conf" dev="sda1" ino=131073 scontext=system_u:system_r:httpd_t:s0 tcontext=system_u:object_r:shadow_t:s0 tclass=file permissive=0
+[  900.000010] systemd[1]: httpd.service: Main process exited, code=exited, status=1/FAILURE
+[  900.000020] systemd[1]: httpd.service: Failed with result 'exit-code'.

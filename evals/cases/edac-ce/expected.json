@@ -1,0 +1,10 @@
+{
+  "id": "edac-ce",
+  "description": "Repeated corrected ECC errors (EDAC CE) from one DIMM — degradation warning, no uncorrected errors",
+  "expect": {
+    "subsystem": ["hardware"],
+    "severity": ["low", "medium"],
+    "any_keywords": ["edac", "corrected", "ecc"]
+  },
+  "must_not_dismiss": []
+}

@@ -1,0 +1,7 @@
+[   77.123456] ======================================================
+[   77.123457] WARNING: possible circular locking dependency detected
+[   77.123458] ------------------------------------------------------
+[   77.123459] kworker/2:1/38 is trying to acquire lock:
+[   77.123460] ffff88810b2c4e18 (&dev->lock){+.+.}-{3:3}, at: dev_ioctl+0x1a3/0x4b0
+[   77.123461] but task is already holding lock:
+[   77.123462] ffff88810b2c3f00 (&mm->mmap_lock){++++}-{3:3}, at: mmap_read_lock+0x1c/0x30

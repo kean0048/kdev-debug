@@ -1,0 +1,10 @@
+{
+  "id": "selinux-denial",
+  "description": "SELinux AVC denial blocked httpd from reading a file and the service failed",
+  "expect": {
+    "subsystem": ["security"],
+    "severity": ["medium", "high"],
+    "any_keywords": ["denied", "avc", "selinux"]
+  },
+  "must_not_dismiss": []
+}

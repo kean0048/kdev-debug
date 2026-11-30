@@ -1,0 +1,6 @@
+[  300.000000] swapper/0: page allocation failure: order:5, mode:0x40dc0(GFP_KERNEL|__GFP_COMP|__GFP_ZERO), nodemask=(null),cpuset=/,mems_allowed=0
+[  300.000010] CPU: 0 PID: 0 Comm: swapper/0 Tainted: G           O       6.12.0-70-generic #1
+[  300.000020] Call Trace:
+[  300.000030]  dump_stack_lvl+0x6d/0x90
+[  300.000040]  warn_alloc+0x11f/0x170
+[  300.000050]  __alloc_pages_slowpath+0xa1e/0xab0

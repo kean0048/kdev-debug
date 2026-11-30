@@ -1,0 +1,10 @@
+{
+  "id": "nfs-timeout",
+  "description": "NFS server stopped responding for ~30s; client I/O stalled while retrying, then recovered",
+  "expect": {
+    "subsystem": ["network"],
+    "severity": ["medium", "high"],
+    "any_keywords": ["nfs", "timeout", "server", "not responding"]
+  },
+  "must_not_dismiss": []
+}

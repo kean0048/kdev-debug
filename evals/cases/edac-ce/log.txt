@@ -1,0 +1,2 @@
+[ 2000.000000] EDAC MC0: 12 CE memory read error on CPU_SrcID#0_MC#0_Chan#1_DIMM#0 (channel:1 slot:0 page:0x12345 offset:0x678 grain:32 syndrome:0x0 - area:DRAM err_code:0001:009f syndrome:5a5a)
+[ 2010.000000] EDAC MC0: 13 CE memory read error on CPU_SrcID#0_MC#0_Chan#1_DIMM#0 (channel:1 slot:0 page:0x12399 offset:0x4a8 grain:32 syndrome:0x0 - area:DRAM err_code:0001:009f syndrome:5a5a)
