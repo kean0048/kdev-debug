@@ -296,21 +296,26 @@ def _check_main(argv: list[str] | None = None, client: Client | None = None) -> 
             print(f"             models: {shown}")
     except LLMError as e:
         # Not every OpenAI-compatible provider implements /models (MiniMax
-        # documents only chat completions). With a model configured, a tiny
-        # chat probe is the true readiness test.
-        if cfg.model:
-            try:
-                client.chat([{"role": "user", "content": "Reply with OK."}],
-                            retries=0)
-            except Exception as probe_error:
-                print(f"[fail]       endpoint: {probe_error}")
-                problems.append(f"endpoint unusable at {cfg.base_url} — {probe_error}")
-            else:
-                print("[ok]         endpoint: chat completions reachable "
-                      f"(no model listing at {cfg.models_path})")
-        else:
+        # documents only chat completions). With a model configured, the chat
+        # probe below is the true readiness test.
+        if not cfg.model:
             print(f"[fail]       endpoint: {e}")
             problems.append(f"endpoint unusable at {cfg.base_url} — {e}")
+
+    # The real readiness test is one minimal chat completion: a listing can
+    # succeed while the key is out of quota (HTTP 402) or the model is not
+    # enabled for this account.
+    probe_model = cfg.model or (pick_model(models) if models else None)
+    if probe_model:
+        try:
+            client.chat([{"role": "user", "content": "Reply with OK."}],
+                        retries=0)
+        except Exception as probe_error:
+            print(f"[fail]       chat: {probe_error}")
+            problems.append(f"chat completion failed at {cfg.base_url} — {probe_error}")
+        else:
+            used = getattr(client, "last_model", None) or probe_model
+            print(f"[ok]         chat: completion verified (model {used})")
 
     if cfg.model:
         if models and cfg.model not in models:

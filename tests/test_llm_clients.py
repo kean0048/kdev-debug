@@ -172,3 +172,18 @@ def test_retry_without_unsupported_temperature(monkeypatch):
     client, session = _client(monkeypatch, cfg, [bad, good])
     assert client.chat([{"role": "user", "content": "x"}]) == "ok"
     assert "temperature" not in session.calls[1]["json"]
+
+
+def test_friendly_http_error_hints():
+    from dmesg_agent.llm import _friendly_http_error
+    import requests
+
+    def err(code):
+        resp = requests.Response()
+        resp.status_code = code
+        return requests.HTTPError(response=resp)
+
+    assert "payment required" in _friendly_http_error(err(402), "u")
+    assert "rejected the API key" in _friendly_http_error(err(401), "u")
+    assert "rate limited" in _friendly_http_error(err(429), "u")
+    assert _friendly_http_error(ValueError("x"), "u") is None

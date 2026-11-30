@@ -16,6 +16,30 @@ class LLMError(Exception):
     pass
 
 
+# HTTP status -> actionable hint. Providers report billing/quota problems as
+# 402 (e.g. MiniMax with no remaining balance), which used to surface as a
+# bare "LLM call failed" and sent people debugging the wrong layer.
+_HTTP_HINTS = {
+    401: "the endpoint rejected the API key — check the key and that it "
+         "belongs to this host/region",
+    402: "payment required — the account has no remaining quota/balance or "
+         "this model is not enabled for it; top up or switch model",
+    403: "the endpoint refused access — check the key's permissions/region",
+    404: "not found — check the endpoint path and the model name",
+    429: "rate limited — retry later or slow down the run",
+}
+
+
+def _friendly_http_error(err: Exception, url: str) -> str | None:
+    """One-line actionable description for an HTTP error, or None."""
+    resp = getattr(err, "response", None)
+    code = getattr(resp, "status_code", None)
+    hint = _HTTP_HINTS.get(code)
+    if hint:
+        return f"{hint} (HTTP {code} from {url})"
+    return None
+
+
 _NON_CHAT_HINTS = (
     "embed", "embedding", "tts", "whisper", "dall-e", "moderation",
     "rerank", "audio", "transcribe", "image", "davinci-002", "babbage-002",
@@ -248,7 +272,8 @@ class Client:
                     continue
                 if attempt < retries:
                     time.sleep(2 * (attempt + 1))
-        raise LLMError(f"LLM call failed: {last_err}")
+        friendly = _friendly_http_error(last_err, url) if last_err else None
+        raise LLMError(f"LLM call failed: {friendly or last_err}") from last_err
 
 
 _FENCE_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
