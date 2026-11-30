@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import sys
+import time
 from pathlib import Path
 
 from ..config import load_config, load_known_issue_config
@@ -84,9 +85,18 @@ def _lazy_extract(ctx, store, matches: list[dict], cfg: dict) -> list[dict]:
     except Exception as e:
         print(f"warning: lazy extraction unavailable ({e})", file=sys.stderr)
         return matches
+    budget = int(cfg.get("lazy_extract_budget", 0) or 0)
+    deadline = time.monotonic() + budget if budget else None
     thread_cache: dict = {}
     done = 0
-    for match in targets:
+    for pos, match in enumerate(targets):
+        if deadline is not None and time.monotonic() >= deadline:
+            # Bound the first-diagnosis latency: the rest stay index-only
+            # leads (the recall is still useful without a distilled cause).
+            print(f"  lazy extraction: {budget}s budget reached; "
+                  f"{len(targets) - pos} record(s) left as index-only leads",
+                  file=sys.stderr, flush=True)
+            break
         source = fetch_source(match, cache=thread_cache)
         if not source:
             continue

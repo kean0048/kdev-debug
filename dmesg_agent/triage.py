@@ -64,6 +64,46 @@ SIGNATURES: list[tuple[str, re.Pattern]] = [
 
 GENERIC_LEVEL = re.compile(r"\b(err|error|fail|failed|failure|fault|crit|alert|emerg|panic)\b", re.IGNORECASE)
 
+# Signals the analysis must address once triage selects them: name -> keywords
+# that show the model dealt with the signal somewhere (a finding, an
+# inconclusive concern, or a dismissal with a verbatim counter-quote).
+COVERAGE_SIGNALS: dict[str, tuple[str, ...]] = {
+    "panic": ("panic",),
+    "bug": ("oops", "bug"),
+    "fault": ("kasan", "kcsan", "null pointer", "protection fault",
+              "page fault", "use-after-free"),
+    "lockup": ("lockup", "lock up", "watchdog"),
+    "hung-task": ("hung task", "hung_task", "blocked for more than"),
+    "oom": ("oom", "out of memory"),
+    "segfault": ("segfault", "segmentation fault"),
+    "fs-error": ("ext4", "xfs", "btrfs", "filesystem", "file system", "jbd2"),
+    "io-error": ("i/o error", "io error", "blk_update", "medium error",
+                 "disk", "storage"),
+    "nvme": ("nvme",),
+    "ata": ("ata", "sata"),
+    "mce": ("machine check", "mce", "hardware error"),
+    "edac": ("edac", "ecc"),
+    "pcie-aer": ("aer", "pcie", "bus error"),
+    "thermal": ("thermal", "temperature", "throttl", "overheat"),
+    "gpu-amd": ("amdgpu", "gpu", "ring"),
+    "gpu-nvidia": ("nvidia", "nvrm", "xid", "gpu"),
+    "gpu-nouveau": ("nouveau", "gpu"),
+    "usb": ("usb", "xhci", "hid"),
+    "net-link": ("link", "nic", "network", "ethernet"),
+    "net-ddos": ("syn flood", "ddos", "network"),
+    "security": ("audit", "apparmor", "selinux", "avc", "denied", "security"),
+    "firmware": ("firmware", "microcode"),
+    "power": ("suspend", "resume", "acpi", "hibernate", "power"),
+    "lockdep": ("lockdep", "deadlock", "lock"),
+    "rcu-stall": ("rcu", "stall"),
+    "sanitizer": ("ubsan", "kfence", "use-after-free", "corrupt", "sanitizer"),
+    "page-alloc": ("allocation failure", "page alloc", "memory"),
+    "workqueue": ("workqueue",),
+    "systemd-failed": ("systemd", "service", "unit", "failed to start"),
+    "app-crash": ("core dump", "crash", "assert", "application"),
+    "disk-space": ("no space", "enospc", "disk space", "filesystem full"),
+}
+
 _MONTHS = {m: i for i, m in enumerate(
     ("Jan", "Feb", "Mar", "Apr", "May", "Jun",
      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}

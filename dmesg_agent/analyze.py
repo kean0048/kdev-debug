@@ -41,8 +41,26 @@ def _check_evidences(items: list, field: str, label: str, norm_lines: list[str],
 SEVERITIES = {"critical", "high", "medium", "low"}
 
 
-def validate_analysis(result: dict, corpus_lines: list[str]) -> list[str]:
-    """corpus = original log lines + collected scan/prefetch output lines."""
+def _tier_text(result: dict) -> str:
+    """All three tiers' content as one lowercase blob (coverage matching)."""
+    parts = []
+    for tier in ("findings", "inconclusive_concerns", "dismissed_concerns"):
+        items = result.get(tier)
+        if isinstance(items, list):
+            parts.append(json.dumps(items, ensure_ascii=False))
+    return "\n".join(parts).lower()
+
+
+def validate_analysis(result: dict, corpus_lines: list[str],
+                      required_signals: dict[str, tuple[str, ...]] | None = None
+                      ) -> list[str]:
+    """corpus = original log lines + collected scan/prefetch output lines.
+
+    `required_signals` maps triage signal name -> keywords; every listed
+    signal selected a suspicious segment and must be addressed in some tier
+    (finding, inconclusive concern, or dismissal) — otherwise this feeds a
+    targeted retry instead of trusting a silent omission.
+    """
     errors: list[str] = []
     norm = [normalize(l) for l in corpus_lines]
     if not str(result.get("summary", "")).strip():
@@ -77,6 +95,14 @@ def validate_analysis(result: dict, corpus_lines: list[str]) -> list[str]:
                 f"dismissed_concerns[{i}] must give counter_evidence_quote (a verbatim counter-quote "
                 f"from the log); never dismiss without evidence — move it to inconclusive instead"
             )
+    if required_signals:
+        addressed = _tier_text(result)
+        for name, keywords in required_signals.items():
+            if not any(k in addressed for k in keywords):
+                errors.append(
+                    f"triage signal {name!r} selected a suspicious log segment, but "
+                    f"no finding, inconclusive concern or dismissal addresses it; "
+                    f"cover it explicitly (a dismissal needs a verbatim counter-quote)")
     return errors
 
 
@@ -84,7 +110,9 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
                  log_lines: list[str], source_text: str = "", retries: int = 1,
                  scan_text: str = "", make_stream=None,
                  history_text: str = "", facts_text: str = "",
-                 issue_text: str = "", known_issues_text: str = "") -> tuple[dict | None, str]:
+                 issue_text: str = "", known_issues_text: str = "",
+                 required_signals: dict[str, tuple[str, ...]] | None = None
+                 ) -> tuple[dict | None, str]:
     """First-pass analysis; on validation failure, feed the exact error list back
     for one retry (sashiko feedback-retry). log_lines doubles as the evidence
     corpus: pass log lines plus any collected scan/prefetch output lines so
@@ -98,7 +126,9 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
         cb = make_stream(f"analysis attempt {attempt + 1}") if make_stream else None
         answer = client.chat(msgs, stream_cb=cb)
         result = parse_json_response(answer)
-        errors = validate_analysis(result, log_lines) if result is not None else ["output is not a valid JSON object"]
+        errors = (validate_analysis(result, log_lines, required_signals)
+                  if result is not None
+                  else ["output is not a valid JSON object"])
         if not errors:
             return result, answer
         if attempt < retries:

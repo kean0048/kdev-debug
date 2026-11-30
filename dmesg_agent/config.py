@@ -48,6 +48,9 @@ _DEFAULT_KNOWN_ISSUE_CONFIG = {
     "top_matches": 10,
     "lazy_extract": True,
     "max_lazy_extract": 10,
+    # seconds the diagnosis may spend on on-demand extraction (0 = no limit);
+    # bounds first-diagnosis latency, leftover matches stay index-only
+    "lazy_extract_budget": 90,
     "weights": _DEFAULT_MATCH_WEIGHTS,
 }
 
@@ -63,7 +66,8 @@ def _project_known_issue_defaults() -> dict:
     config = dict(_DEFAULT_KNOWN_ISSUE_CONFIG)
     weights = dict(_DEFAULT_MATCH_WEIGHTS)
     if isinstance(raw, dict):
-        for key in ("top_matches", "lazy_extract", "max_lazy_extract"):
+        for key in ("top_matches", "lazy_extract", "max_lazy_extract",
+                    "lazy_extract_budget"):
             if key in raw:
                 config[key] = raw[key]
         if isinstance(raw.get("weights"), dict):
@@ -144,10 +148,11 @@ def load_known_issue_config() -> dict:
         "top_matches": DEFAULT_KNOWN_ISSUE_CONFIG["top_matches"],
         "lazy_extract": DEFAULT_KNOWN_ISSUE_CONFIG["lazy_extract"],
         "max_lazy_extract": DEFAULT_KNOWN_ISSUE_CONFIG["max_lazy_extract"],
+        "lazy_extract_budget": DEFAULT_KNOWN_ISSUE_CONFIG["lazy_extract_budget"],
         "weights": dict(DEFAULT_MATCH_WEIGHTS),
     }
     if isinstance(raw, dict):
-        for key in ("top_matches", "max_lazy_extract"):
+        for key in ("top_matches", "max_lazy_extract", "lazy_extract_budget"):
             try:
                 value = int(raw.get(key, config[key]))
             except (TypeError, ValueError):
@@ -166,6 +171,7 @@ def load_known_issue_config() -> dict:
                         pass
     config["top_matches"] = max(1, config["top_matches"])
     config["max_lazy_extract"] = max(0, config["max_lazy_extract"])
+    config["lazy_extract_budget"] = max(0, config["lazy_extract_budget"])
     return config
 
 

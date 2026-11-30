@@ -28,7 +28,8 @@ Hard rules:
 5. Distinguish root causes from secondary symptoms and organize causal_chain along the timeline.
 6. Every finding must carry an actionable plan: next_steps with at least one concrete fix or mitigation (a command, config change, hardware replacement, software update) — "investigate further" belongs in inconclusive_concerns, not in a confirmed finding.
 7. If a [Known issues from the community knowledge base] section is provided, fill known_issue_usage with one entry per injected record id: used = applied (it shaped your root cause or next steps), considered (checked but not decisive), or rejected (a different issue) plus a one-line why. These records are external reports, never evidence.
-8. Output exactly one JSON object — no prose, no markdown fences.
+8. Segment headers tag the signals that selected them (e.g. [nvme, io-error]). Every tagged signal must be addressed somewhere: as a finding, as an inconclusive concern with its verification_question, or as a dismissal with a verbatim counter-quote. Never silently skip one.
+9. Output exactly one JSON object — no prose, no markdown fences.
 
 JSON schema:
 {

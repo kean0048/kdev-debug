@@ -33,7 +33,7 @@ from .plugins import RunContext
 from .providers import get_provider, provider_choices, provider_table
 from .report import apply_ansi, render
 from .scorecard import format_for_check, latest_score, score_main
-from .triage import Block, find_blocks, render_blocks
+from .triage import Block, COVERAGE_SIGNALS, find_blocks, render_blocks
 from .verify import VerifySummary, verify_result
 
 
@@ -592,6 +592,14 @@ def _run_cli(argv: list[str] | None = None) -> int:
               "(pass --no-triage to analyze the full log)", file=sys.stderr)
         return 2
     log("[2/5]", f"prefilter: {len(ctx.blocks)} segments / {len(ctx.lines)} lines")
+    # Signals triage selected must be addressed by the analysis; validated
+    # mechanically and fed back as a targeted retry when one is skipped.
+    required_signals = None
+    if not args.no_triage:
+        triage_names = {name for block in ctx.blocks for name in block.names}
+        required_signals = {name: keywords
+                            for name, keywords in COVERAGE_SIGNALS.items()
+                            if name in triage_names} or None
 
     # [3/5] collect + context plugins
     ctx.host = _resolve_host(args, bundle)
@@ -647,7 +655,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
             source_text=ctx.source_text, scan_text=ctx.scan_text,
             make_stream=ctx.make_stream, history_text=ctx.history_text,
             facts_text=ctx.facts_text, issue_text=ctx.issue_text,
-            known_issues_text=ctx.known_issues_text)
+            known_issues_text=ctx.known_issues_text,
+            required_signals=required_signals)
         if ctx.known_cases and ctx.result is not None \
                 and ctx.result.get("inconclusive_concerns"):
             ids = ", ".join(f"#{kc['case_id']}" for kc in ctx.known_cases)

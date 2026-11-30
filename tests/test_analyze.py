@@ -89,6 +89,29 @@ def test_run_analysis_retries_with_feedback():
     assert result["summary"] == "ok"
 
 
+def test_validate_requires_addressing_triage_signals():
+    # triage selected an nvme segment; a result that never mentions nvme
+    # (no finding/concern/dismissal) must fail and feed a targeted retry.
+    r = good_result()
+    r["findings"] = [r["findings"][0]]  # only the OOM finding
+    r["inconclusive_concerns"] = []
+    errors = validate_analysis(r, LOG, {"nvme": ("nvme",), "oom": ("oom",)})
+    assert len(errors) == 1 and "nvme" in errors[0]
+    # addressing it in any tier satisfies coverage
+    assert validate_analysis(good_result(), LOG,
+                             {"nvme": ("nvme",), "oom": ("oom",)}) == []
+
+
+def test_run_analysis_coverage_retry_feedback():
+    uncovered = good_result()
+    uncovered["inconclusive_concerns"] = []
+    client = FakeClient([json.dumps(uncovered), json.dumps(good_result())])
+    result, _ = run_analysis(client, RawBundle(dmesg_text=""), "", "", LOG,
+                             retries=1, required_signals={"nvme": ("nvme",)})
+    assert "nvme" in client.calls[-1][-1]["content"]
+    assert result["inconclusive_concerns"]  # the retried answer was kept
+
+
 def test_deep_dive_confirms_concern():
     collected_out = "Reallocated_Sector_Ct   142\nCurrent_Pending_Sector 8"
     verdict = {

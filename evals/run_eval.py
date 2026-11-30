@@ -59,7 +59,7 @@ from dmesg_agent.analyze import run_analysis  # noqa: E402
 from dmesg_agent.collectors.base import RawBundle  # noqa: E402
 from dmesg_agent.config import load_config  # noqa: E402
 from dmesg_agent.llm import Client, LLMError  # noqa: E402
-from dmesg_agent.triage import find_blocks, render_blocks  # noqa: E402
+from dmesg_agent.triage import COVERAGE_SIGNALS, find_blocks, render_blocks  # noqa: E402
 from dmesg_agent.verify import verify_result  # noqa: E402
 
 
@@ -194,13 +194,20 @@ def run_case(case_dir: Path, client, triage: bool = True) -> dict:
     log_text = (case_dir / "log.txt").read_text()
     expect = json.loads((case_dir / "expected.json").read_text())
     lines = log_text.splitlines()
+    required_signals = None
     if triage:
-        blocks_text = render_blocks(lines, find_blocks(lines))
+        blocks = find_blocks(lines)
+        blocks_text = render_blocks(lines, blocks)
+        names = {name for block in blocks for name in block.names}
+        required_signals = {name: keywords
+                            for name, keywords in COVERAGE_SIGNALS.items()
+                            if name in names} or None
     else:
         blocks_text = log_text  # A/B: hand the whole log over, no prefilter
     bundle = RawBundle(dmesg_text=log_text, kernel_version="eval", distro="eval", source="eval")
     try:
-        result, _ = run_analysis(client, bundle, blocks_text, "", lines, retries=0)
+        result, _ = run_analysis(client, bundle, blocks_text, "", lines, retries=0,
+                                 required_signals=required_signals)
     except LLMError as e:
         # one transient endpoint failure must not abort the whole benchmark
         return {"status": "MISSED", "severity_ok": False, "evidence_ok": False,

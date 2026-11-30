@@ -196,3 +196,35 @@ def test_known_issues_plugin_registered_and_flags_parse():
                                       "/tmp/ki.db", "--no-known-issues"])
     assert args.known_issues_db == "/tmp/ki.db"
     assert args.no_known_issues is True
+
+
+def test_lazy_extract_budget_bounds_first_diagnosis(tmp_path, monkeypatch):
+    from dmesg_agent.plugins import context_known_issues as mod
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    store.upsert(source="lore", source_id="m1", url="https://lore/1",
+                 title="nvme: report of the same timeout",
+                 classification=classify_text("nvme timeout", LOG))
+    ctx = _ctx(db, args=SimpleNamespace(
+        known_issues_db=str(db), no_known_issues=False,
+        no_lazy_extract=False, provider=None, base_url=None,
+        model=None, api_key=None))
+    fetches = []
+
+    def fake_fetch(row, cache=None):
+        fetches.append(row)
+        return "t", LOG
+
+    monkeypatch.setattr(mod, "fetch_source", fake_fetch)
+    monkeypatch.setattr(
+        mod, "extract_issue",
+        lambda client, title, body: pytest.fail("budget exceeded but extraction ran"))
+    monkeypatch.setattr(mod, "Client", lambda cfg: SimpleNamespace(last_model="t"))
+    monkeypatch.setattr(mod, "load_config", lambda **kw: object())
+    marks = iter([0.0, 10.0])  # deadline 0+1s; the loop check already exceeds it
+    monkeypatch.setattr(mod.time, "monotonic", lambda: next(marks, 100.0))
+    matches = [store.get_by_source_id("lore", "m1")]
+    out = mod._lazy_extract(ctx, store, matches, {
+        "lazy_extract": True, "max_lazy_extract": 10,
+        "lazy_extract_budget": 1})
+    assert fetches == [] and out is matches
