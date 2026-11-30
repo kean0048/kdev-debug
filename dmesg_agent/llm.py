@@ -61,6 +61,15 @@ class Client:
             resp = self._session.get(url, timeout=60)
             resp.raise_for_status()
             return resp.json()
+        except requests.HTTPError as e:
+            code = getattr(e.response, "status_code", 0)
+            if code in (401, 403):
+                raise LLMError(
+                    f"the endpoint at {self.cfg.base_url} rejected the API key "
+                    f"(HTTP {code}) — verify the key and that it belongs to this "
+                    f"host/region (hosts are region-specific)") from e
+            raise LLMError(
+                f"HTTP {code or 'error'} from {self.cfg.base_url}{path}") from e
         except requests.RequestException as e:
             raise LLMError(f"cannot reach the LLM service at {self.cfg.base_url}: {e}") from e
 

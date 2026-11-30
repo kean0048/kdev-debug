@@ -61,6 +61,24 @@ PROVIDERS: dict[str, Provider] = {
         requires_key=True,
         note="use deepseek-reasoner for the reasoning model",
     ),
+    "minimax": Provider(
+        name="minimax",
+        label="MiniMax (international)",
+        base_url="https://api.minimax.io/v1",
+        key_envs=("MINIMAX_API_KEY",),
+        requires_key=True,
+        note="keys are region-specific; mainland accounts use minimax-cn; "
+             "no /v1/models endpoint — set --model explicitly",
+    ),
+    "minimax-cn": Provider(
+        name="minimax-cn",
+        label="MiniMax (mainland China)",
+        base_url="https://api.minimaxi.com/v1",
+        key_envs=("MINIMAX_API_KEY",),
+        requires_key=True,
+        note="api.minimaxi.com host for mainland accounts; "
+             "no /v1/models endpoint — set --model explicitly",
+    ),
     "openai": Provider(
         name="openai",
         label="OpenAI / GPT",
