@@ -47,6 +47,7 @@ import argparse
 import json
 import re
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -270,14 +271,27 @@ def main(argv=None) -> int:
             return client
         return StubClient((case / "log.txt").read_text().splitlines())
 
+    # Progress goes to stderr so --json keeps stdout parseable; a live run of
+    # 21 full analyses takes tens of minutes and used to look hung.
+    def run_one(idx: int, case: Path) -> dict:
+        print(f"[{idx}/{len(cases)}] {case.name} — analysing…",
+              file=sys.stderr, flush=True)
+        started = time.monotonic()
+        row = run_case(case, make_client(case))
+        print(f"[{idx}/{len(cases)}] {case.name}: {row['status']} "
+              f"({time.monotonic() - started:.0f}s)",
+              file=sys.stderr, flush=True)
+        return row
+
     rows: dict[str, dict] = {}
-    for case in cases:
-        rows[case.name] = run_case(case, make_client(case))
+    for idx, case in enumerate(cases, 1):
+        rows[case.name] = run_one(idx, case)
 
     metrics = aggregate(rows)
     ab_metrics = None
     if args.ab:
-        ab_rows = {case.name: run_case(case, make_client(case), triage=False) for case in cases}
+        ab_rows = {case.name: run_case(case, make_client(case), triage=False)
+                   for case in cases}
         ab_metrics = aggregate(ab_rows)
     if args.json:
         payload = {"metrics": metrics, "cases": rows}
