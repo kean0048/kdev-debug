@@ -4,3 +4,9 @@ __pycache__/
 .pytest_cache/
 reports/
 *.md.bak
+
+# local user artifacts (reports, ad-hoc test data)
+nv-report.html
+nv-report.md
+report.md
+thread.mbox.gz
