@@ -69,8 +69,19 @@ def _norm(s: str) -> str:
 
 
 def _item_text(item: dict) -> str:
-    return _norm(" ".join(str(item.get(k, "")) for k in
-                          ("title", "root_cause_hypothesis", "hypothesis", "signal_reason")))
+    """Everything the item communicates, for keyword matching.
+
+    Includes the evidence quotes: a finding about ENOSPC whose title says
+    "storage allocation limit" still quotes "No space left on device".
+    """
+    parts = [str(item.get(k, "")) for k in
+             ("title", "root_cause_hypothesis", "hypothesis", "signal_reason",
+              "severity_explanation", "causal_chain")]
+    parts.extend(str(x) for x in (item.get("next_steps") or []))
+    for ev in (item.get("evidence") or []):
+        if isinstance(ev, dict):
+            parts.extend(str(ev.get(k, "")) for k in ("quote", "why"))
+    return _norm(" ".join(parts))
 
 
 def score_case(result: dict, expect: dict) -> dict:
@@ -115,8 +126,24 @@ def score_case(result: dict, expect: dict) -> dict:
     no_halluc = quotes_total == 0 or quotes_passed == quotes_total
 
     steps = [str(s).strip() for s in ((located or {}).get("next_steps") or []) if str(s).strip()]
+    # A dismissed version of the expected issue is still a miss (otherwise a
+    # model could "locate" everything by dismissing everything) — but say so:
+    # "the model saw it and argued it benign" is a very different debugging
+    # signal from "the model never mentioned it".
+    dismissed_as_benign = ""
     if located is None:
         status = "MISSED"
+        for d in result.get("dismissed_concerns") or []:
+            if not isinstance(d, dict):
+                continue
+            text = _norm(" ".join(str(d.get(k, "")) for k in
+                                  ("title", "why_not_a_problem",
+                                   "counter_evidence_quote")))
+            kw_ok = any(k in text for k in want_kw) if want_kw else True
+            sub_ok = any(w in text or text in w for w in want_subs) if want_subs else True
+            if kw_ok and sub_ok:
+                dismissed_as_benign = str(d.get("title") or "untitled")
+                break
     elif located_tier == "findings" and sev_ok and no_halluc and steps:
         status = "DETECTED"
     else:
@@ -131,12 +158,14 @@ def score_case(result: dict, expect: dict) -> dict:
                 not_dismissed = False
     return {
         "status": status,
+        "dismissed_as_benign": dismissed_as_benign,
         "severity_ok": sev_ok,
         "evidence_ok": no_halluc,
         "dismissal_ok": not_dismissed,
         "findings_emitted": len([x for x in (result.get("findings") or []) if isinstance(x, dict)]),
         "expected_count": int(expect.get("expected_count", 1)),
-        "detail": (located.get("title", "") if located else "NOT LOCATED"),
+        "detail": (dismissed_as_benign and f"DISMISSED AS BENIGN: {dismissed_as_benign}")
+                  or (located.get("title", "") if located else "NOT LOCATED"),
     }
 
 
@@ -191,10 +220,22 @@ class StubClient:
                            "inconclusive_concerns": [], "dismissed_concerns": []})
 
 
-def run_case(case_dir: Path, client, triage: bool = True) -> dict:
+def run_case(case_dir: Path, client, triage: bool = True,
+             dump_dir: Path | None = None) -> dict:
     log_text = (case_dir / "log.txt").read_text()
     expect = json.loads((case_dir / "expected.json").read_text())
     lines = log_text.splitlines()
+
+    def _finish(row: dict, result=None) -> dict:
+        # --dump writes the raw model answer + score for post-mortem: the
+        # status alone cannot tell "wrong subsystem string" from "not found".
+        if dump_dir is not None:
+            dump_dir.mkdir(parents=True, exist_ok=True)
+            (dump_dir / f"{case_dir.name}.json").write_text(
+                json.dumps({"row": row, "result": result}, ensure_ascii=False,
+                           indent=2))
+        return row
+
     required_signals = None
     if triage:
         blocks = find_blocks(lines)
@@ -207,20 +248,22 @@ def run_case(case_dir: Path, client, triage: bool = True) -> dict:
         blocks_text = log_text  # A/B: hand the whole log over, no prefilter
     bundle = RawBundle(dmesg_text=log_text, kernel_version="eval", distro="eval", source="eval")
     try:
-        result, _ = run_analysis(client, bundle, blocks_text, "", lines, retries=0,
-                                 required_signals=required_signals)
+        result, raw = run_analysis(client, bundle, blocks_text, "", lines,
+                                   retries=0, required_signals=required_signals)
     except LLMError as e:
         # one transient endpoint failure must not abort the whole benchmark
-        return {"status": "MISSED", "severity_ok": False, "evidence_ok": False,
-                "dismissal_ok": False, "findings_emitted": 0,
-                "expected_count": int(expect.get("expected_count", 1)),
-                "detail": f"LLM error: {e}"}
+        return _finish({"status": "MISSED", "severity_ok": False, "evidence_ok": False,
+                        "dismissal_ok": False, "findings_emitted": 0,
+                        "expected_count": int(expect.get("expected_count", 1)),
+                        "detail": f"LLM error: {e}"})
     if not isinstance(result, dict):
-        return {"status": "MISSED", "severity_ok": False, "evidence_ok": False,
-                "dismissal_ok": False, "findings_emitted": 0, "expected_count": 1,
-                "detail": "no valid JSON from model"}
+        return _finish({"status": "MISSED", "severity_ok": False, "evidence_ok": False,
+                        "dismissal_ok": False, "findings_emitted": 0,
+                        "expected_count": 1,
+                        "detail": "no valid JSON from model"},
+                       {"raw_answer": raw})
     verify_result(result, lines)
-    return score_case(result, expect)
+    return _finish(score_case(result, expect), result)
 
 
 def aggregate(rows: dict[str, dict]) -> dict:
@@ -239,6 +282,8 @@ def aggregate(rows: dict[str, dict]) -> dict:
         "detect_rate": round((det + par) / n, 3),
         "evidence_rate": round(sum(r["evidence_ok"] for r in rows.values()) / n, 3),
         "dismissal_rate": round(sum(r["dismissal_ok"] for r in rows.values()) / n, 3),
+        "dismissed_as_benign": sum(1 for r in rows.values()
+                                   if r.get("dismissed_as_benign")),
         "noise_rate": round(emitted / expected_total, 2),
     }
 
@@ -253,11 +298,22 @@ def main(argv=None) -> int:
                     help="fail (exit 1) if detect_rate is below this (live runs)")
     ap.add_argument("--ab", action="store_true",
                     help="also run every case with triage disabled and compare metrics")
+    ap.add_argument("--only", action="append", default=[], metavar="NAME",
+                    help="run only cases whose name contains this substring "
+                         "(repeatable) — single-case debugging")
+    ap.add_argument("--dump", metavar="DIR",
+                    help="write each case's raw model result and score to DIR "
+                         "(post-mortem of misses)")
     args = ap.parse_args(argv)
 
     cases = sorted([p for p in CASES.iterdir() if (p / "expected.json").exists()])
+    only = [s.lower() for s in args.only]
+    if only:
+        cases = [case for case in cases
+                 if any(s in case.name.lower() for s in only)]
     if not cases:
-        print(f"no cases under {CASES}", file=sys.stderr)
+        print(f"no eval cases match (dir: {CASES}, --only: {only or 'none'})",
+              file=sys.stderr)
         return 1
 
     client = None
@@ -277,9 +333,10 @@ def main(argv=None) -> int:
         print(f"[{idx}/{len(cases)}] {case.name} — analysing…",
               file=sys.stderr, flush=True)
         started = time.monotonic()
-        row = run_case(case, make_client(case))
+        row = run_case(case, make_client(case),
+                       dump_dir=Path(args.dump) if args.dump else None)
         print(f"[{idx}/{len(cases)}] {case.name}: {row['status']} "
-              f"({time.monotonic() - started:.0f}s)",
+              f"({time.monotonic() - started:.0f}s) — {row.get('detail', '')[:90]}",
               file=sys.stderr, flush=True)
         return row
 

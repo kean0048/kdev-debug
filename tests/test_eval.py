@@ -118,3 +118,46 @@ def test_cli_runner_smoke():
     assert r.returncode == 0, r.stderr
     out = json.loads(r.stdout)
     assert out["metrics"]["cases"] >= 5
+
+
+def test_dismissed_target_is_reported_not_just_missed():
+    # firmware fallback case: the model saw the failure and argued it benign.
+    # Still a MISS for scoring, but the detail must say so.
+    expect = {"expect": {"subsystem": ["firmware"], "severity": ["medium", "high"],
+                         "any_keywords": ["firmware", "load", "failed"]},
+              "must_not_dismiss": []}
+    res = {
+        "findings": [],
+        "inconclusive_concerns": [],
+        "dismissed_concerns": [{
+            "title": "Preferred Intel Wi-Fi firmware file was unavailable",
+            "counter_evidence_quote":
+                "iwlwifi 0000:00:14.3: loaded firmware version 88.0.0 op_mode iwlmvm",
+            "why_not_a_problem": "fallback firmware loaded successfully",
+        }],
+    }
+    r = score_case(res, expect)
+    assert r["status"] == "MISSED"
+    assert r["dismissed_as_benign"].startswith("Preferred Intel Wi-Fi")
+    assert r["detail"].startswith("DISMISSED AS BENIGN:")
+    assert aggregate({"x": r})["dismissed_as_benign"] == 1
+
+
+def test_only_filters_cases(capsys):
+    from evals.run_eval import main
+    assert main(["--only", "firmware"]) == 0
+    out, err = capsys.readouterr()
+    assert "[1/1]" in err and "firmware-load-fail" in err
+    assert "core-dump" not in out
+    assert main(["--only", "no-such-case"]) == 1
+
+
+def test_dump_writes_raw_results(tmp_path):
+    from evals.run_eval import main
+    dump = tmp_path / "dump"
+    assert main(["--only", "firmware", "--dump", str(dump)]) == 0
+    files = list(dump.glob("*.json"))
+    assert len(files) == 1 and files[0].stem == "firmware-load-fail"
+    data = json.loads(files[0].read_text())
+    assert data["row"]["status"] == "DETECTED"
+    assert data["result"]["findings"]
