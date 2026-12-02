@@ -5,6 +5,17 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ## [0.6.0] — 2026-12-02
 
+### Measured
+
+- Live suite (26 cases, local `qwen3.8-flash-next-nvfp4-nvfp4`, thinking off,
+  temperature 0, 3 repeats): mean `detect_rate` 0.987 (runs: 1.0, 1.0, 0.962),
+  `detected_all` 21/26, `detected_any` 26/26, mean `evidence_rate` 0.987,
+  `dismissal_rate` 1.0, mean noise 1.09 findings/case. Three cases were
+  unstable across runs (`edac-ce` detected/detected/missed, `lockdep-deadlock`
+  detected/detected/partial, `oom` detected/detected/partial with one
+  hallucinated quote) — exactly why single-run scores are no longer used.
+  Raw runs: `evals/results/2026-W49-local-live.json`.
+
 ### Added
 
 - Reproducible live evaluation: `run_eval --repeat N`, `--temperature`,

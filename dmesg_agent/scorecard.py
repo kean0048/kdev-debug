@@ -338,12 +338,28 @@ def score_accuracy(m: dict, eval_payload: dict | None, live: bool) -> dict:
               "offline harness produced parseable metrics" if ran else "eval harness did not run"),
     ]
     if live and ran:
-        avg = (float(metrics.get("detect_rate", 0)) + float(metrics.get("evidence_rate", 0))
-               + float(metrics.get("dismissal_rate", 0))) / 3
-        items.append(_item("live-model accuracy", 4.0 * avg, 4.0,
-                           f"detect {metrics.get('detect_rate')} / evidence "
-                           f"{metrics.get('evidence_rate')} / dismissal "
-                           f"{metrics.get('dismissal_rate')} over {metrics.get('cases', 0)} cases"))
+        stability = (eval_payload or {}).get("stability") or {}
+        runs = (eval_payload or {}).get("runs") or []
+        if stability and runs:
+            # Repeated live runs: score the conservative view, not the best run.
+            # A case only counts as reliably detected if every run detected it,
+            # and evidence/dismissal use the worst run.
+            total = int(stability.get("cases") or 0) or 1
+            detect = float(stability.get("detected_all") or 0) / total
+            ev = min(float(r.get("metrics", {}).get("evidence_rate", 0)) for r in runs)
+            dis = min(float(r.get("metrics", {}).get("dismissal_rate", 0)) for r in runs)
+            avg = (detect + ev + dis) / 3
+            detail = (f"detect_all {stability.get('detected_all')}/{total} over "
+                      f"{len(runs)} runs / worst-run evidence {ev} / dismissal {dis}")
+        else:
+            detect = float(metrics.get("detect_rate", 0))
+            ev = float(metrics.get("evidence_rate", 0))
+            dis = float(metrics.get("dismissal_rate", 0))
+            avg = (detect + ev + dis) / 3
+            detail = (f"detect {metrics.get('detect_rate')} / evidence "
+                      f"{metrics.get('evidence_rate')} / dismissal "
+                      f"{metrics.get('dismissal_rate')} over {metrics.get('cases', 0)} cases")
+        items.append(_item("live-model accuracy", 4.0 * avg, 4.0, detail))
     else:
         items.append(_item("live-model accuracy", 0.0, 4.0,
                            "live eval not run this week — accuracy above the offline harness "
@@ -554,6 +570,9 @@ def score_main(argv: list[str]) -> int:
                         help="pin the eval temperature (use 0 for a reproducible card)")
     parser.add_argument("--extra-body", metavar="JSON",
                         help="extra provider request fields for the eval run")
+    parser.add_argument("--eval-results", metavar="PATH",
+                        help="reuse a run_eval --result-out file instead of running "
+                             "the eval again (repeated runs are scored conservatively)")
     parser.add_argument("--json", action="store_true", help="emit the card as JSON")
     parser.add_argument("--root", help=argparse.SUPPRESS)  # testing hook
     args = parser.parse_args(argv)
@@ -563,8 +582,19 @@ def score_main(argv: list[str]) -> int:
         print(f"error: no source checkout at {root} (score needs dmesg_agent/ and tests/)",
               file=sys.stderr)
         return 2
-    card = build_card(root, live=args.live, note=args.note, run_tests=not args.no_tests,
-                      base_url=args.base_url, model=args.model, api_key=args.api_key,
+    eval_payload = None
+    live = args.live
+    if args.eval_results:
+        try:
+            eval_payload = json.loads(Path(args.eval_results).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as e:
+            print(f"error: cannot read --eval-results {args.eval_results}: {e}",
+                  file=sys.stderr)
+            return 2
+        live = live or bool((eval_payload.get("metadata") or {}).get("live"))
+    card = build_card(root, live=live, note=args.note, run_tests=not args.no_tests,
+                      eval_payload=eval_payload, base_url=args.base_url,
+                      model=args.model, api_key=args.api_key,
                       provider=args.provider, temperature=args.temperature,
                       extra_body=args.extra_body)
     if args.record:

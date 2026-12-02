@@ -167,3 +167,41 @@ def test_run_eval_passes_reproducibility_flags(tmp_path, monkeypatch):
     assert cmd[cmd.index("--temperature") + 1] == "0"
     assert "--extra-body" in cmd and '{"seed": 1}' in cmd
     assert "--base-url" in cmd and "--model" in cmd and "--api-key" in cmd
+
+
+def test_stability_is_scored_conservatively():
+    payload = {
+        "metrics": {"detect_rate": 0.99, "evidence_rate": 1.0,
+                    "dismissal_rate": 1.0, "cases": 26},
+        "stability": {"detected_all": 20, "cases": 26},
+        "runs": [
+            {"metrics": {"evidence_rate": 1.0, "dismissal_rate": 1.0}},
+            {"metrics": {"evidence_rate": 0.9, "dismissal_rate": 1.0}},
+        ],
+    }
+    section = scorecard.score_accuracy(
+        {"eval_categories": ["a"], "eval_cases": 26}, payload, live=True)
+    item = next(i for i in section["items"] if i["item"] == "live-model accuracy")
+    assert "detect_all 20/26" in item["evidence"]
+    assert "worst-run evidence 0.9" in item["evidence"]
+    assert item["points"] == round(4.0 * ((20 / 26 + 0.9 + 1.0) / 3), 2)
+
+
+def test_score_cli_reuses_eval_results(tmp_path, capsys):
+    root = make_repo(tmp_path)
+    results = tmp_path / "live.json"
+    results.write_text(json.dumps({
+        "metadata": {"live": True},
+        "metrics": {"detect_rate": 1.0, "evidence_rate": 1.0,
+                    "dismissal_rate": 1.0, "cases": 26},
+        "stability": {"detected_all": 25, "cases": 26},
+        "runs": [{"metrics": {"evidence_rate": 1.0, "dismissal_rate": 1.0}}],
+    }), encoding="utf-8")
+    assert score_main(["--root", str(root), "--no-tests", "--json",
+                       "--eval-results", str(results)]) == 0
+    card = json.loads(capsys.readouterr().out)
+    item = next(i for i in card["sections"]["accuracy"]["items"]
+                if i["item"] == "live-model accuracy")
+    assert "detect_all 25/26" in item["evidence"]
+    assert score_main(["--root", str(root), "--no-tests",
+                       "--eval-results", str(tmp_path / "missing.json")]) == 2
