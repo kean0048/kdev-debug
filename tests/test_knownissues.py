@@ -1,13 +1,22 @@
 import gzip
-import json
 from pathlib import Path
 
 import pytest
 
-from dmesg_agent.knownissues import (Classification, KnownIssueStore,
-                                     classify_text, is_noise_issue, series_key)
-from dmesg_agent.plugins.learn import (build_parser, fetch_lore_search,
-                                       iter_mbox, learn, _lore_request)
+from dmesg_agent.knownissues import (
+    Classification,
+    KnownIssueStore,
+    classify_text,
+    is_noise_issue,
+    series_key,
+)
+from dmesg_agent.plugins.learn import (
+    _lore_request,
+    build_parser,
+    fetch_lore_search,
+    iter_mbox,
+    learn,
+)
 
 
 def test_classify_oom():

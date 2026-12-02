@@ -252,7 +252,7 @@ class SrcMap:
         ]
         infos: list[SrcInfo] = []
         used = len(text_parts[0])
-        for n, (func, module) in enumerate(symbols):
+        for _n, (func, module) in enumerate(symbols):
             if len(infos) >= max_funcs:
                 break
             try:

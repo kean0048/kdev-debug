@@ -6,9 +6,11 @@ import re
 
 from . import __version__
 from .collectors.base import RawBundle
+from .logutil import get_logger
 from .triage import Block
 from .verify import VerifySummary
 
+log = get_logger("report")
 SEVERITY = {"critical": "🔴 critical", "high": "🟠 high", "medium": "🟡 medium", "low": "⚪ low"}
 SEV_RANK = {"critical": 0, "high": 1, "medium": 2, "low": 3}
 _BOX_WIDTH = 76
@@ -155,8 +157,8 @@ def _footer() -> str:
         if card:
             line += (f" · software score {card.get('overall')}/10 "
                      f"({card.get('week')}, started {card.get('scoring_start', '?')})")
-    except Exception:  # scorecard is optional metadata; never break the report
-        pass
+    except Exception as e:  # scorecard is optional metadata; never break the report
+        log.debug("scorecard footer unavailable: %s", e)
     return line
 
 

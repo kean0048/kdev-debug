@@ -62,7 +62,7 @@ def validate_analysis(result: dict, corpus_lines: list[str],
     targeted retry instead of trusting a silent omission.
     """
     errors: list[str] = []
-    norm = [normalize(l) for l in corpus_lines]
+    norm = [normalize(line) for line in corpus_lines]
     if not str(result.get("summary", "")).strip():
         errors.append("missing summary")
     if not isinstance(result.get("findings"), list):
@@ -253,7 +253,7 @@ def validate_verdict(verdict: dict | None, corpus_lines: list[str]) -> list[str]
     errors: list[str] = []
     if verdict.get("verdict") not in ("confirmed", "dismissed", "inconclusive"):
         errors.append('the verdict field must be one of "confirmed"/"dismissed"/"inconclusive"')
-    norm = [normalize(l) for l in corpus_lines]
+    norm = [normalize(line) for line in corpus_lines]
     evs = verdict.get("evidence") or []
     if verdict.get("verdict") in ("confirmed", "dismissed") and not evs:
         errors.append("confirmed/dismissed must provide evidence (verbatim quotes from the original log or collected output)")

@@ -2,8 +2,14 @@ from datetime import datetime
 
 from dmesg_agent.collectors.base import RawBundle
 from dmesg_agent.executors import ExecResult
-from dmesg_agent.report import (apply_ansi, build_verdict, collect_actions, render,
-                                render_brief, render_verdict_box)
+from dmesg_agent.report import (
+    apply_ansi,
+    build_verdict,
+    collect_actions,
+    render,
+    render_brief,
+    render_verdict_box,
+)
 from dmesg_agent.report_html import render_html
 from dmesg_agent.systemscan import run_system_changes
 from dmesg_agent.triage import Block, parse_first_error_time

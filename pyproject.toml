@@ -25,7 +25,13 @@ Homepage = "https://github.com/kean0048/kdev-debug"
 
 [project.optional-dependencies]
 ssh = ["paramiko>=3.0"]
-dev = ["pytest", "paramiko>=3.0"]
+dev = [
+    "pytest",
+    "pytest-cov>=5",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "paramiko>=3.0",
+]
 
 [project.scripts]
 dmesg-agent = "dmesg_agent.cli:main"
@@ -38,3 +44,40 @@ dmesg_agent = ["scorecards/*.json", "known_issue_defaults.json"]
 
 [tool.setuptools.dynamic]
 version = {attr = "dmesg_agent.__version__"}
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["evals/cases"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B"]
+
+[tool.coverage.run]
+source = ["dmesg_agent"]
+
+[tool.coverage.report]
+fail_under = 82
+skip_empty = true
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
+[tool.mypy]
+python_version = "3.10"
+check_untyped_defs = true
+ignore_missing_imports = true
+warn_unused_ignores = true
+files = [
+    "dmesg_agent/verify.py",
+    "dmesg_agent/triage.py",
+    "dmesg_agent/playbooks.py",
+    "dmesg_agent/facts.py",
+    "dmesg_agent/passwds.py",
+    "dmesg_agent/paths.py",
+    "dmesg_agent/providers.py",
+    "dmesg_agent/archive.py",
+]

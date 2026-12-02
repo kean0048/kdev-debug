@@ -21,22 +21,26 @@ import shutil
 import sys
 import tempfile
 import time
-from email.header import decode_header, make_header
 import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
 from datetime import datetime, timezone
+from email.header import decode_header, make_header
 from pathlib import Path
 
 from .. import __version__
 from ..config import load_config
 from ..extractor import compact_message, extract_issue
-from ..ingest_catalog import (CATALOG, DEFAULT_FEDORA_BASE,
-                              DEFAULT_TRACKER_BASE, resolve_ids,
-                              selected_entries)
-from ..knownissues import (Classification, KnownIssueStore, classify_text,
-                           is_noise_issue, series_key as series_key_for)
+from ..ingest_catalog import (
+    CATALOG,
+    DEFAULT_FEDORA_BASE,
+    DEFAULT_TRACKER_BASE,
+    resolve_ids,
+    selected_entries,
+)
+from ..knownissues import Classification, KnownIssueStore, classify_text, is_noise_issue
+from ..knownissues import series_key as series_key_for
 from ..llm import Client
 from ..providers import provider_choices
 from ..redhat_docs import RHEL_VERSIONS, RedHatDocsError, load_rhel_docs
@@ -473,7 +477,7 @@ def _flush_extractions(store, pending: list, client, args,
                      reverse=True)
     print(f"distillation phase: {len(entries)} queued candidate(s), "
           f"cap {args.max_extract or '∞'}", file=sys.stderr, flush=True)
-    for score, recency, seq, item in entries:
+    for _score, _recency, _seq, item in entries:
         if state["disabled"]:
             break
         if args.max_extract and state["attempts"] >= args.max_extract:
@@ -696,20 +700,21 @@ def learn(argv: list[str]) -> int:
             pending_extractions: list = []
             queued_rows: set[int] = set()
 
-            def accumulate(issues: list[dict], relevant_terms=None) -> dict:
+            def accumulate(issues: list[dict], relevant_terms=None,
+                           _pending=pending_extractions, _queued=queued_rows,
+                           _total=total) -> dict:
                 # One transaction per fetched batch: thousands of per-row
                 # fsyncs dominated re-crawls of the same windows.
                 with store.batch():
                     res = _ingest(
                         store, issues, args, seen, client=client, state=state,
-                        pending_extractions=(pending_extractions
-                                             if args.extract else None),
-                        queued_rows=queued_rows,
+                        pending_extractions=(_pending if args.extract else None),
+                        queued_rows=_queued,
                         extract_queue_limit=extract_queue_limit,
                         relevant_terms=relevant_terms)
-                total["new"] += res["new"]
-                total["dedup"] += res["dedup"]
-                total["filtered"] += res["filtered"]
+                _total["new"] += res["new"]
+                _total["dedup"] += res["dedup"]
+                _total["filtered"] += res["filtered"]
                 return res
 
             tracker_jobs = ([("bugzilla", base) for base in args.bugzilla]
@@ -795,17 +800,18 @@ def learn(argv: list[str]) -> int:
                 refresh_days = 0 if args.refresh else max(0, args.refresh_days)
                 now = datetime.now(timezone.utc)
 
-                def _fresh(key: str) -> bool:
-                    if refresh_days <= 0:
+                def _fresh(key: str, _done=done, _now=now,
+                           _days=refresh_days) -> bool:
+                    if _days <= 0:
                         return False
-                    stamp = done.get(key)
+                    stamp = _done.get(key)
                     if not stamp:
                         return False
                     try:
-                        age = (now - datetime.fromisoformat(stamp)).total_seconds()
+                        age = (_now - datetime.fromisoformat(stamp)).total_seconds()
                     except (TypeError, ValueError):
                         return False
-                    return age < refresh_days * 86400
+                    return age < _days * 86400
 
                 pending = [item for item in items if not _fresh(item[3])]
                 if items:
@@ -1051,10 +1057,10 @@ def learn(argv: list[str]) -> int:
                           file=sys.stderr, flush=True)
                     last_mb = [0]
 
-                    def _progress(total: int) -> None:
+                    def _progress(total: int, _last=last_mb) -> None:
                         mb = total // (1024 * 1024)
-                        if mb >= last_mb[0] + 8:
-                            last_mb[0] = mb
+                        if mb >= _last[0] + 8:
+                            _last[0] = mb
                             print(f"  downloaded {mb} MB…", file=sys.stderr, flush=True)
 
                     try:

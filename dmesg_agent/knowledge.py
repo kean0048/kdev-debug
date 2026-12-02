@@ -414,7 +414,7 @@ def find_confirmed_cases(db_path, host: str, tokens: list[str],
     if not path.exists():
         return []
     want = set(tokens)
-    log_norm = [loose_normalize(l) for l in (log_lines or [])]
+    log_norm = [loose_normalize(line) for line in (log_lines or [])]
     exact: list[dict] = []
     fallback: list[tuple[dict, float]] = []
     seen: set[int] = set()

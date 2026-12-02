@@ -28,12 +28,13 @@ from .errors import CollectError
 from .executors import Executor, LocalExecutor, SSHExecutor
 from .knowledge import DEFAULT_FUZZY, cases_main
 from .llm import Client, LLMError, pick_model
+from .logutil import configure_logging
 from .passwds import PassResolver
 from .plugins import RunContext
 from .providers import get_provider, provider_choices, provider_table
 from .report import apply_ansi, render
 from .scorecard import format_for_check, latest_score, score_main
-from .triage import Block, COVERAGE_SIGNALS, find_blocks, render_blocks
+from .triage import COVERAGE_SIGNALS, Block, find_blocks, render_blocks
 from .verify import VerifySummary, verify_result
 
 
@@ -167,9 +168,9 @@ def _config_main(argv: list[str]) -> int:
               "[--model NAME]\nthen verify:  dmesg-agent check")
         return 0
     if args.action == "use":
-        preset = get_provider(args.provider)
         old = read_file_config().get("provider")
         try:
+            preset = get_provider(args.provider)
             data = use_provider(args.provider, base_url=args.base_url,
                                 model=args.model, api_key=args.api_key)
         except ValueError as e:
@@ -271,7 +272,6 @@ def _check_main(argv: list[str] | None = None, client: Client | None = None) -> 
         model=getattr(opts, "model", None),
         api_key=getattr(opts, "api_key", None),
     )
-    fc = read_file_config()
     problems: list[str] = []
 
     print("dmesg-agent pre-flight check")
@@ -522,6 +522,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
     if argv is None:
         argv = sys.argv[1:]
     argv = list(argv)
+    configure_logging("-v" in argv or "--verbose" in argv)
     if argv and argv[0] == "config":
         return _config_main(argv[1:])
     if argv and argv[0] == "check":

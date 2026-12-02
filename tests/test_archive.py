@@ -3,8 +3,7 @@ import json
 import pytest
 
 import dmesg_agent.archive as archive
-from dmesg_agent.archive import (RecordingClient, build_archive, load_run_archive,
-                                 write_run_archive)
+from dmesg_agent.archive import RecordingClient, build_archive, load_run_archive, write_run_archive
 from dmesg_agent.collectors.base import RawBundle
 from dmesg_agent.triage import Block
 

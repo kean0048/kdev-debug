@@ -61,7 +61,7 @@ def test_jobmanager_requires_upload(tmp_path):
     job = manager.create("dmesg.txt")
     try:
         manager.start(job.id)
-        assert False, "start without upload must fail"
+        raise AssertionError("start without upload must fail")
     except ValueError:
         pass
 
@@ -80,7 +80,7 @@ def test_http_upload_run_and_auth(tmp_path):
         # unauthorized
         try:
             urllib.request.urlopen(base + "/", timeout=3)
-            assert False, "expected 401"
+            raise AssertionError("expected 401")
         except urllib.error.HTTPError as e:
             assert e.code == 401
         assert "dmesg-agent web" in urllib.request.urlopen(
@@ -132,7 +132,7 @@ def test_http_upload_run_and_auth(tmp_path):
         # bad/unknown job ids are 404, no path access
         try:
             urllib.request.urlopen(base + "/api/jobs/not-a-job?token=secret", timeout=3)
-            assert False, "expected 404"
+            raise AssertionError("expected 404")
         except urllib.error.HTTPError as e:
             assert e.code == 404
     finally:

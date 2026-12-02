@@ -21,11 +21,10 @@ import json
 import re
 import tarfile
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from ..errors import CollectError
 from .base import RawBundle, parse_os_release
-from .filelog import derive_hostname, _read
+from .filelog import _read, derive_hostname
 
 # --------------------------------------------------------------------------- API
 
@@ -234,7 +233,7 @@ _NV_DMESG_RE = re.compile(
 
 def _load_nvidia_bug_report(text: str, path: str, kernel: str,
                             distro: str) -> OfflinePackage:
-    dmesg_lines = [l for l in text.splitlines() if _NV_DMESG_RE.match(l)]
+    dmesg_lines = [line for line in text.splitlines() if _NV_DMESG_RE.match(line)]
     extra: dict[str, str] = _source_note(path, "nvidia-bug-report")
     if len(dmesg_lines) >= 5:
         main = "\n".join(dmesg_lines)

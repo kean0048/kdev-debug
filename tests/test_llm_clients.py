@@ -175,8 +175,9 @@ def test_retry_without_unsupported_temperature(monkeypatch):
 
 
 def test_friendly_http_error_hints():
-    from dmesg_agent.llm import _friendly_http_error
     import requests
+
+    from dmesg_agent.llm import _friendly_http_error
 
     def err(code):
         resp = requests.Response()

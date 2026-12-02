@@ -347,7 +347,9 @@ def load_config(
     to = _int_of(fc.get("timeout"))
     if to:
         cfg.timeout = to
-    temp = _float_of(fc.get("temperature"))
+    temp = _float_of(os.environ.get("DMESG_AGENT_TEMPERATURE"))
+    if temp is None:
+        temp = _float_of(fc.get("temperature"))
     if temp is not None:
         cfg.temperature = temp
     cfg.extra_body = (_dict_of(os.environ.get("DMESG_AGENT_EXTRA_BODY"))

@@ -147,3 +147,23 @@ def test_score_cli_json(tmp_path, capsys):
 def test_score_cli_rejects_missing_checkout(tmp_path, capsys):
     assert score_main(["--root", str(tmp_path), "--no-tests"]) == 2
     assert "no source checkout" in capsys.readouterr().err
+
+
+def test_run_eval_passes_reproducibility_flags(tmp_path, monkeypatch):
+    root = make_repo(tmp_path)
+    _write(root / "evals" / "run_eval.py", "print('{}')\n")
+    seen = {}
+
+    def fake_run(cmd, **kw):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, '{"metrics": {}}', "")
+    monkeypatch.setattr(scorecard.subprocess, "run", fake_run)
+    payload = scorecard.run_eval(
+        root, True, base_url="http://127.0.0.1:9", model="m", api_key="k",
+        provider="local", temperature=0, extra_body='{"seed": 1}')
+    assert payload == {"metrics": {}}
+    cmd = seen["cmd"]
+    assert "--provider" in cmd and "local" in cmd
+    assert cmd[cmd.index("--temperature") + 1] == "0"
+    assert "--extra-body" in cmd and '{"seed": 1}' in cmd
+    assert "--base-url" in cmd and "--model" in cmd and "--api-key" in cmd

@@ -131,7 +131,7 @@ def test_deep_dive_confirms_concern():
     assert result["findings"][-1]["severity"] == "critical"
     assert result["inconclusive_concerns"] == []
     assert result["deep_dive_summary"]["confirmed"] == 1
-    assert any("Reallocated" in l for l in corpus)
+    assert any("Reallocated" in line for line in corpus)
 
 
 def test_deep_dive_dismiss():

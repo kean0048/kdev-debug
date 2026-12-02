@@ -49,3 +49,57 @@ def test_fetch_source_lore_thread(monkeypatch):
     title, text = source_fetch.fetch_source(row)
     assert title == "nvme timeout report"
     assert "I/O 12 timeout" in text
+
+
+def test_unknown_or_failing_source_returns_none(monkeypatch):
+    assert source_fetch.fetch_source({"source": "unknown", "source_id": "1"}) is None
+
+    def boom(*a, **kw):
+        raise OSError("network down")
+    monkeypatch.setattr(source_fetch, "_get_json", boom)
+    assert source_fetch.fetch_source(
+        {"source": "bugzilla:x", "source_id": "1", "title": "t"}) is None
+
+
+def test_lore_requires_a_message_id():
+    assert source_fetch.fetch_source({"source": "lore", "source_id": ""}) is None
+
+
+def test_lore_oversized_download_is_skipped(monkeypatch):
+    monkeypatch.setattr(source_fetch, "MAX_BYTES", 4)
+    monkeypatch.setattr(source_fetch.urllib.request, "urlopen",
+                        lambda req, timeout=None: _Resp(b"123456789"))
+    assert source_fetch.fetch_source(
+        {"source": "lore", "source_id": "m@x", "title": "t"}) is None
+
+
+def test_malformed_headers_and_bodies_are_tolerated(monkeypatch):
+    def broken(value):
+        raise ValueError("bad header")
+    monkeypatch.setattr(source_fetch, "make_header", broken)
+    assert source_fetch._decode_subject("=?utf-8?b?bad?=") == "=?utf-8?b?bad?="
+
+    class BadMessage:
+        def is_multipart(self):
+            return True
+
+        def walk(self):
+            raise ValueError("bad mime")
+    assert source_fetch._message_body(BadMessage()) == ""
+
+
+def test_message_body_multipart():
+    class Part:
+        def get_content_type(self):
+            return "text/plain"
+
+        def get_payload(self, decode=False):
+            return b"hello"
+
+    class Message:
+        def is_multipart(self):
+            return True
+
+        def walk(self):
+            return [Part(), Part()]
+    assert source_fetch._message_body(Message()) == "hello\nhello"

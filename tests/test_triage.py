@@ -36,7 +36,7 @@ def test_block_line_numbers_are_real():
 
 def test_blocks_sorted_and_disjoint():
     blocks = find_blocks(_lines())
-    assert all(a.end < b.start for a, b in zip(blocks, blocks[1:]))
+    assert all(a.end < b.start for a, b in zip(blocks, blocks[1:], strict=False))
 
 
 def test_syzkaller_style_signatures():

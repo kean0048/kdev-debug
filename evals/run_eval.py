@@ -44,8 +44,11 @@ offline run never fails CI on model quality — only on harness errors).
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import json
+import os
 import re
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -215,7 +218,8 @@ class StubClient:
             rx, sub, title, kws = entry[:4]
             severity = entry[4] if len(entry) > 4 else "high"
             if re.search(rx, blob):  # rx patterns are lowercase; blob is normalized
-                quote = next((l for l in self._lines if re.search(rx, l, re.IGNORECASE)), "")
+                quote = next((line for line in self._lines
+                              if re.search(rx, line, re.IGNORECASE)), "")
                 if not quote:
                     continue  # blob matched across collapsed line breaks; no verbatim quote
                 findings.append({
@@ -345,12 +349,76 @@ def aggregate(rows: dict[str, dict]) -> dict:
     }
 
 
+def _mean_metrics(runs: list[dict]) -> dict:
+    """Average the numeric headline metrics across repeated runs."""
+    keys = [k for k, v in runs[0].items() if isinstance(v, (int, float))]
+    return {k: round(sum(r[k] for r in runs) / len(runs), 3) for k in keys}
+
+
+def _stability(runs: list[dict]) -> dict:
+    """Per-case status agreement across repeated runs.
+
+    A case whose status changes between runs is reported separately: a single
+    live run must not be read as a stable model capability.
+    """
+    names = list(runs[0]["cases"])
+    statuses = {name: [r["cases"][name]["status"] for r in runs] for name in names}
+    unstable = {name: s for name, s in statuses.items() if len(set(s)) > 1}
+    return {
+        "runs": len(runs),
+        "unstable_cases": unstable,
+        "detected_any": sum(1 for n in names
+                            if any(s != "MISSED" for s in statuses[n])),
+        "detected_all": sum(1 for n in names
+                            if all(s == "DETECTED" for s in statuses[n])),
+        "cases": len(names),
+    }
+
+
+def _metadata(args, cfg, repeats: int, cases: list[Path], started: str) -> dict:
+    head = ""
+    try:
+        proc = subprocess.run(["git", "-C", str(HERE.parent), "rev-parse", "HEAD"],
+                              capture_output=True, text=True, timeout=10)
+        head = proc.stdout.strip() if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return {
+        "started_at": started,
+        "finished_at": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds"),
+        "git_head": head,
+        "live": bool(args.live),
+        "provider": args.provider or "",
+        "base_url": getattr(cfg, "base_url", "") if cfg is not None else "",
+        "model": getattr(cfg, "model", "") if cfg is not None else "",
+        "api_style": getattr(cfg, "api_style", "") if cfg is not None else "",
+        "temperature": getattr(cfg, "temperature", None) if cfg is not None else None,
+        "extra_body": getattr(cfg, "extra_body", {}) if cfg is not None else {},
+        "repeats": repeats,
+        "cases": [c.name for c in cases],
+        "python": sys.version.split()[0],
+        "pid": os.getpid(),
+    }
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="run_eval")
     ap.add_argument("--live", action="store_true", help="call the real LLM endpoint")
     ap.add_argument("--provider", help="LLM provider preset (local/deepseek/openai/anthropic/...)")
-    ap.add_argument("--base-url"); ap.add_argument("--model"); ap.add_argument("--api-key")
+    ap.add_argument("--base-url")
+    ap.add_argument("--model")
+    ap.add_argument("--api-key")
     ap.add_argument("--json", action="store_true", help="emit metrics as JSON")
+    ap.add_argument("--repeat", type=int, default=1, metavar="N",
+                    help="run the suite N times to measure live-model variance "
+                         "(cases are reported individually when they change status)")
+    ap.add_argument("--temperature", type=float,
+                    help="override the provider temperature (use 0 for a reproducible run)")
+    ap.add_argument("--extra-body", metavar="JSON",
+                    help="extra provider request fields (e.g. "
+                         "'{\"chat_template_kwargs\":{\"enable_thinking\":false}}')")
+    ap.add_argument("--result-out", metavar="PATH",
+                    help="write metadata + every run + stability summary as JSON")
     ap.add_argument("--min-locate", type=float, default=0.0,
                     help="fail (exit 1) if detect_rate is below this (live runs)")
     ap.add_argument("--ab", action="store_true",
@@ -365,6 +433,9 @@ def main(argv=None) -> int:
                     help="A/B: recall known issues from this store into each "
                          "case's prompt (kb_usage_* metrics quantify the effect)")
     args = ap.parse_args(argv)
+    if args.repeat < 1:
+        ap.error("--repeat must be >= 1")
+    started = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
     cases = sorted([p for p in CASES.iterdir() if (p / "expected.json").exists()])
     only = [s.lower() for s in args.only]
@@ -377,10 +448,22 @@ def main(argv=None) -> int:
         return 1
 
     client = None
+    cfg = None
     if args.live:
         cfg = load_config(base_url=args.base_url, model=args.model, api_key=args.api_key,
                           provider=args.provider)
+        if args.temperature is not None:
+            cfg.temperature = args.temperature
+        if args.extra_body:
+            try:
+                extra = json.loads(args.extra_body)
+            except json.JSONDecodeError as e:
+                ap.error(f"--extra-body must be a JSON object: {e}")
+            if not isinstance(extra, dict):
+                ap.error("--extra-body must be a JSON object")
+            cfg.extra_body = extra
         client = Client(cfg)
+    metadata = _metadata(args, cfg, args.repeat, cases, started)
 
     kb_store = None
     if args.knowledge_db:
@@ -392,25 +475,33 @@ def main(argv=None) -> int:
             return client
         return StubClient((case / "log.txt").read_text().splitlines())
 
+    dump_root = Path(args.dump) if args.dump else None
+
     # Progress goes to stderr so --json keeps stdout parseable; a live run of
-    # 21 full analyses takes tens of minutes and used to look hung.
-    def run_one(idx: int, case: Path) -> dict:
-        print(f"[{idx}/{len(cases)}] {case.name} — analysing…",
-              file=sys.stderr, flush=True)
-        started = time.monotonic()
-        row = run_case(case, make_client(case),
-                       dump_dir=Path(args.dump) if args.dump else None,
-                       kb_store=kb_store)
-        print(f"[{idx}/{len(cases)}] {case.name}: {row['status']} "
-              f"({time.monotonic() - started:.0f}s) — {row.get('detail', '')[:90]}",
+    # the full suite takes tens of minutes and used to look hung.
+    def run_one(run_idx: int, idx: int, case: Path) -> dict:
+        tag = f"r{run_idx + 1}" if args.repeat > 1 else ""
+        prefix = f"[{tag + ' ' if tag else ''}{idx}/{len(cases)}]"
+        print(f"{prefix} {case.name} — analysing…", file=sys.stderr, flush=True)
+        started_one = time.monotonic()
+        dump_dir = dump_root
+        if dump_root is not None and args.repeat > 1:
+            dump_dir = dump_root / f"run{run_idx + 1}"
+        row = run_case(case, make_client(case), dump_dir=dump_dir, kb_store=kb_store)
+        print(f"{prefix} {case.name}: {row['status']} "
+              f"({time.monotonic() - started_one:.0f}s) — {row.get('detail', '')[:90]}",
               file=sys.stderr, flush=True)
         return row
 
-    rows: dict[str, dict] = {}
-    for idx, case in enumerate(cases, 1):
-        rows[case.name] = run_one(idx, case)
+    runs: list[dict] = []
+    for run_idx in range(args.repeat):
+        rows = {case.name: run_one(run_idx, idx, case)
+                for idx, case in enumerate(cases, 1)}
+        runs.append({"run": run_idx + 1, "metrics": aggregate(rows), "cases": rows})
 
-    metrics = aggregate(rows)
+    metrics = runs[0]["metrics"] if len(runs) == 1 else _mean_metrics(
+        [r["metrics"] for r in runs])
+    stability = _stability(runs) if len(runs) > 1 else None
     ab_metrics = None
     if args.ab:
         ab_rows = {case.name: run_case(case, make_client(case), triage=False,
@@ -419,17 +510,38 @@ def main(argv=None) -> int:
         ab_metrics = aggregate(ab_rows)
     if kb_store is not None:
         kb_store.close()
+    metadata["finished_at"] = _dt.datetime.now(_dt.timezone.utc).isoformat(
+        timespec="seconds")
+    if client is not None and not metadata.get("model"):
+        metadata["model"] = getattr(client, "last_model", None) or ""
+    if args.result_out:
+        out_path = Path(args.result_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        payload = {"metadata": metadata, "runs": runs, "metrics": metrics,
+                   "stability": stability}
+        if ab_metrics is not None:
+            payload["metrics_no_triage"] = ab_metrics
+        out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        print(f"results written to {out_path}", file=sys.stderr)
     if args.json:
-        payload = {"metrics": metrics, "cases": rows}
+        payload = {"metadata": metadata, "metrics": metrics,
+                   "cases": runs[0]["cases"]}
+        if len(runs) > 1:
+            payload["runs"] = runs
+            payload["stability"] = stability
         if ab_metrics is not None:
             payload["metrics_no_triage"] = ab_metrics
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     else:
         print("case            status    severity  evidence  dismissal")
-        for name, r in rows.items():
+        for name, r in runs[0]["cases"].items():
             print(f"{name:<15} {r['status']:<9} {str(r['severity_ok']):<9} "
                   f"{str(r['evidence_ok']):<9} {str(r['dismissal_ok']):<10}  {r['detail']}")
         print("\nmetrics:", json.dumps(metrics))
+        if len(runs) > 1:
+            for run in runs:
+                print(f"run {run['run']} metrics:", json.dumps(run["metrics"]))
+            print("stability:", json.dumps(stability))
         if ab_metrics is not None:
             print("metrics (no triage):", json.dumps(ab_metrics))
 

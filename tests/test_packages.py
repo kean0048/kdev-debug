@@ -1,10 +1,8 @@
 import io
-import json
 import tarfile
 
 from dmesg_agent.collectors import packages as pkg
 from dmesg_agent.errors import CollectError
-
 
 # ------------------------------------------------------------------ detection
 

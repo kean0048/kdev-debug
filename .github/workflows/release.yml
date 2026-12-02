@@ -25,7 +25,9 @@ jobs:
       - name: Tests + offline eval
         run: |
           pip install -e ".[dev]" -q
-          python -m pytest tests/ -q
+          python -m ruff check .
+          python -m mypy
+          python -m pytest tests/ -q --cov=dmesg_agent --cov-report=term-missing
           dmesg-agent eval
       - name: Build sdist + wheel
         run: |

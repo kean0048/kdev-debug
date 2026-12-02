@@ -40,7 +40,7 @@ def _match(quote_norm: str, line_norm: str) -> bool:
 def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
     """Mutates result in place: tags each evidence entry with verified / actual_line."""
     summary = VerifySummary()
-    norm_all = [normalize(l) for l in log_lines]
+    norm_all = [normalize(line) for line in log_lines]
     for finding in result.get("findings", []):
         if not isinstance(finding, dict):
             continue
@@ -56,15 +56,16 @@ def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
             # first check a ±5 window around the claimed line number
             # (sashiko-style drift tolerance: small local models frequently
             # mis-count by a few lines; that is a line drift, not a mismatch)
-            try:
-                c = int(claimed)
-                window = range(max(1, c - 5), min(len(norm_all), c + 5) + 1)
-                for n in window:
-                    if _match(quote, norm_all[n - 1]):
-                        found_at = n
-                        break
-            except (TypeError, ValueError):
-                pass
+            if claimed is not None:
+                try:
+                    c = int(claimed)
+                    window = range(max(1, c - 5), min(len(norm_all), c + 5) + 1)
+                    for n in window:
+                        if _match(quote, norm_all[n - 1]):
+                            found_at = n
+                            break
+                except (TypeError, ValueError):
+                    pass
             if found_at is None:
                 for idx, ln in enumerate(norm_all):
                     if _match(quote, ln):
@@ -76,7 +77,7 @@ def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
                 summary.passed += 1
                 any_verified = True
                 try:
-                    if int(claimed) != found_at:
+                    if claimed is None or int(claimed) != found_at:
                         summary.line_mismatch += 1
                         ev["actual_line"] = found_at
                 except (TypeError, ValueError):

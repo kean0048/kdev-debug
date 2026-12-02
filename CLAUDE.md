@@ -11,6 +11,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"   # install (ssh extra: ".[ssh]")
 .venv/bin/python -m pytest tests/ -q                          # all tests
+.venv/bin/python -m pytest tests/ -q --cov=dmesg_agent        # coverage gate (82%)
+.venv/bin/ruff check .                                        # lint (config in pyproject.toml)
+.venv/bin/mypy                                                # typed-core allowlist
 .venv/bin/python -m pytest tests/test_analyze.py -q -k name  # single test
 .venv/bin/dmesg-agent dmesg.txt --kernel 6.12 --distro "Debian 13" -o report.md  # LOG = --file
 sudo .venv/bin/dmesg-agent                                    # local full pipeline
@@ -28,9 +31,13 @@ dmesg-agent learn --lore-search 'nvme timeout' --extract --max-extract 25  # exp
 dmesg-agent learn --tracker-query 'nvme timeout' --bugzilla https://bugzilla.kernel.org --launchpad  # REST trackers
 eval "$(dmesg-agent completion bash)"                         # Tab completion (bash; zsh also supported)
 DMESG_AGENT_DISABLE_PLUGINS=collect_facts dmesg-agent --file dmesg.txt   # one-off disable
+python evals/run_eval.py --live --temperature 0 --repeat 3 --result-out evals/results/x.json  # reproducible live eval
 ```
 
-No lint/format config exists in the repo. Tests are pure-Python offline (no network, no LLM calls; `tests/data/sample_dmesg.txt` is fixture input).
+Lint/type/coverage configuration lives in `pyproject.toml` (ruff, mypy over a
+typed-core allowlist, coverage `fail_under=82`); CI runs all three on Python
+3.10–3.13. Tests are pure-Python offline (no network, no LLM calls;
+`tests/data/sample_dmesg.txt` is fixture input).
 
 ## Architecture
 

@@ -398,6 +398,10 @@ dmesg-agent eval                    # offline self-test (stub client; also runs 
 dmesg-agent eval --live --provider deepseek   # real endpoint via a provider preset
 dmesg-agent eval --live --min-locate 0.8      # fail below 80% detect
 dmesg-agent eval --live --json                 # machine-readable metrics
+# reproducible live measurement: pin temperature, repeat, keep metadata + runs
+python evals/run_eval.py --live --provider minimax-cn --temperature 0 --repeat 3 \
+  --result-out evals/results/2026-W49-minimax.json
+# a case whose status changes between runs is listed under stability.unstable_cases
 python evals/run_eval.py ...        # the same harness directly (git checkout only)
 ```
 
@@ -655,18 +659,22 @@ the heap's best candidates. Repeated or `--loop` runs dedupe by source
 id/fingerprint, so coverage and compact fix pointers accumulate.
 
 The same catalog runs on a schedule in GitHub Actions
-(`.github/workflows/known-issues.yml`); the rebuilt SQLite store is uploaded
-as a workflow artifact for local use with `--known-issues-db`. CI has no LLM
-credentials, so its artifact carries the issue/fingerprint index; run
+(`.github/workflows/known-issues.yml`). Each scheduled run starts from a fresh
+store and uploads the result as a workflow artifact; the workflow does not
+restore the previous artifact, so this is a repeatable index rebuild, not a
+persisted server-side corpus. Use it locally with `--known-issues-db`. CI has
+no LLM credentials, so its artifact carries the issue/fingerprint index; run
 `learn --extract` locally to fill root causes and compact fix pointers.
 
 ## Development
 
 ```bash
-.venv/bin/python -m pytest tests/ -q
+.venv/bin/python -m pytest tests/ -q --cov=dmesg_agent   # coverage gate: 82%
+.venv/bin/ruff check .
+.venv/bin/mypy                                           # typed-core allowlist (pyproject)
 ```
 
-CI runs on every push/PR (pytest on Python 3.10/3.12/3.13, offline `dmesg-agent eval`, CLI smoke, sdist/wheel build). Releases: bump `dmesg_agent/__version__` (the single version source — `pyproject.toml` reads it dynamically), tag the commit `vX.Y.Z` and push the tag — the Release workflow guards tag==version, runs tests+eval, and publishes a GitHub Release with the sdist/wheel (PyPI Trusted Publishing is pre-wired but commented until pypi.org is configured).
+CI runs on every push/PR (ruff, mypy, pytest with an 82% line-coverage gate on Python 3.10–3.13, offline `dmesg-agent eval`, CLI smoke, sdist/wheel build). Releases: bump `dmesg_agent/__version__` (the single version source — `pyproject.toml` reads it dynamically), tag the commit `vX.Y.Z` and push the tag — the Release workflow runs the same gates, guards tag==version, runs the offline eval, and publishes a GitHub Release with the sdist/wheel (PyPI Trusted Publishing is pre-wired but commented until pypi.org is configured).
 
 ## Research notes (local projects and external tools)
 
@@ -683,6 +691,6 @@ CI runs on every push/PR (pytest on Python 3.10/3.12/3.13, offline `dmesg-agent 
 - `--file` offline mode has no executor: no scan/prefetch/deep verification — only the proactive scan, vmcore, drgn probe and cross-boot require a live or SSH target
 - vmcore analysis needs the crash utility + a matching vmlinux on hand; the agent never fetches debuginfo itself
 - the proactive scan is a fixed whitelist snapshot, not continuous monitoring; multi-turn follow-up Q&A is not implemented
-- the case library records confirmed findings only (inconclusive/dismissed signals are not stored yet); matching is per host, and the confirmed-case fast path is not enabled — the library runs in shadow mode
+- the case library records every finding as a candidate; recording itself is still shadow mode (it annotates findings with recurrence data but never changes a conclusion). The confirmed-case fast path runs only when a case has been promoted to `confirmed` with `dmesg-agent cases confirm`; with no confirmed cases it stays dormant. Matching is per host.
 - the weekly score is a maintainer-recorded artifact; without `--live` the accuracy dimension reflects only the offline harness (the missing live accuracy is shown explicitly in the basis)
 - small local models occasionally quote a line number off by 1; verify already auto-corrects and flags it

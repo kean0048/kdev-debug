@@ -10,7 +10,6 @@ rather than stored.
 
 from __future__ import annotations
 
-import json
 import re
 
 from .llm import parse_json_response

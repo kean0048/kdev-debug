@@ -421,7 +421,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
-            raise ValueError("bad Content-Length")
+            raise ValueError("bad Content-Length") from None
         if length <= 0 or length > MAX_JSON:
             raise ValueError("request body too large or empty")
         data = self.rfile.read(length)

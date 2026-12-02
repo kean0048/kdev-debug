@@ -72,6 +72,12 @@ def test_numeric_keys(tmp_path, monkeypatch):
     cfg_mod.set_file_config("timeout", 120)
     cfg = cfg_mod.load_config()
     assert cfg.max_tokens == 8192 and cfg.timeout == 120
+    # temperature: env wins over the file, for reproducible eval runs
+    cfg_mod.set_file_config("temperature", 0.7)
+    monkeypatch.setenv("DMESG_AGENT_TEMPERATURE", "0")
+    assert cfg_mod.load_config().temperature == 0.0
+    monkeypatch.delenv("DMESG_AGENT_TEMPERATURE")
+    assert cfg_mod.load_config().temperature == 0.7
     # a bad value (unparseable string) falls back to the default instead of crashing
     path = cfg_mod.config_path()
     data = json.loads(path.read_text())
@@ -84,7 +90,7 @@ def test_unknown_key_rejected(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     try:
         cfg_mod.set_file_config("rm", "-rf")
-        assert False, "should raise ValueError"
+        raise AssertionError("should raise ValueError")
     except ValueError:
         pass
 

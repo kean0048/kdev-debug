@@ -47,7 +47,6 @@ def test_short_quote_requires_exact():
     assert s.passed == 0
 
 
-from dmesg_agent.verify import verify_result
 
 
 def test_line_drift_within_five_auto_corrects():

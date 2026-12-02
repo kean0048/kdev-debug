@@ -264,16 +264,20 @@ def collect_improvement(root: Path, prev: dict | None, metrics: dict,
 
 
 def run_eval(root: Path, live: bool = False, base_url: str | None = None,
-             model: str | None = None, api_key: str | None = None) -> dict | None:
+             model: str | None = None, api_key: str | None = None,
+             provider: str | None = None, temperature: float | None = None,
+             extra_body: str | None = None) -> dict | None:
     runner = root / "evals" / "run_eval.py"
     if not runner.is_file():
         return None
     cmd = [sys.executable, str(runner), "--json"]
     if live:
         cmd.append("--live")
-        for flag, value in (("--base-url", base_url), ("--model", model), ("--api-key", api_key)):
-            if value:
-                cmd.extend([flag, value])
+        for flag, value in (("--provider", provider), ("--base-url", base_url),
+                            ("--model", model), ("--api-key", api_key),
+                            ("--temperature", temperature), ("--extra-body", extra_body)):
+            if value not in (None, ""):
+                cmd.extend([flag, str(value)])
     try:
         proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True,
                               timeout=3600 if live else 300)
@@ -384,11 +388,14 @@ def grade(overall: float) -> str:
 
 def build_card(root: Path, *, live: bool = False, note: str = "", run_tests: bool = True,
                eval_payload: dict | None = None, base_url: str | None = None,
-               model: str | None = None, api_key: str | None = None) -> dict:
+               model: str | None = None, api_key: str | None = None,
+               provider: str | None = None, temperature: float | None = None,
+               extra_body: str | None = None) -> dict:
     metrics = collect_metrics(root)
     prev = latest_score(root, before_week=metrics["week"])
     if eval_payload is None:
-        eval_payload = run_eval(root, live, base_url, model, api_key)
+        eval_payload = run_eval(root, live, base_url, model, api_key, provider,
+                                temperature, extra_body)
     improvement = collect_improvement(root, prev, metrics, run_tests=run_tests)
     sections = {
         "architecture": score_architecture(metrics),
@@ -539,7 +546,14 @@ def score_main(argv: list[str]) -> int:
                         help="run the eval harness against the live model (slow; real accuracy)")
     parser.add_argument("--note", default="", help="maintainer note stored with this week's card")
     parser.add_argument("--no-tests", action="store_true", help="skip the pytest run")
-    parser.add_argument("--base-url"); parser.add_argument("--model"); parser.add_argument("--api-key")
+    parser.add_argument("--provider")
+    parser.add_argument("--base-url")
+    parser.add_argument("--model")
+    parser.add_argument("--api-key")
+    parser.add_argument("--temperature", type=float,
+                        help="pin the eval temperature (use 0 for a reproducible card)")
+    parser.add_argument("--extra-body", metavar="JSON",
+                        help="extra provider request fields for the eval run")
     parser.add_argument("--json", action="store_true", help="emit the card as JSON")
     parser.add_argument("--root", help=argparse.SUPPRESS)  # testing hook
     args = parser.parse_args(argv)
@@ -550,7 +564,9 @@ def score_main(argv: list[str]) -> int:
               file=sys.stderr)
         return 2
     card = build_card(root, live=args.live, note=args.note, run_tests=not args.no_tests,
-                      base_url=args.base_url, model=args.model, api_key=args.api_key)
+                      base_url=args.base_url, model=args.model, api_key=args.api_key,
+                      provider=args.provider, temperature=args.temperature,
+                      extra_body=args.extra_body)
     if args.record:
         path = record(root, card)
         print(f"recorded {path.relative_to(root)} and SCORECARD.md "

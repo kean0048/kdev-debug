@@ -10,7 +10,7 @@ from __future__ import annotations
 from html import escape
 
 from .collectors.base import RawBundle
-from .report import SEV_RANK, build_verdict, _footer
+from .report import SEV_RANK, _footer, build_verdict
 from .triage import Block
 from .verify import VerifySummary
 

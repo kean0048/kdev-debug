@@ -16,7 +16,6 @@ document when the reported RHEL major.minor matches exactly.
 from __future__ import annotations
 
 import hashlib
-import re
 import urllib.error
 import urllib.request
 from html.parser import HTMLParser

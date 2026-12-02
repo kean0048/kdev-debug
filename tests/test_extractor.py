@@ -1,7 +1,6 @@
 import json
 
-from dmesg_agent.extractor import (compact_message, extract_issue,
-                                   validate_extraction)
+from dmesg_agent.extractor import compact_message, extract_issue, validate_extraction
 
 LOG_LINE = "[ 456.789] nvme nvme0: I/O 12 QID 1 timeout, reset controller"
 

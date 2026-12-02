@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import json
 import os
-import sqlite3
 import re
+import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -150,7 +150,7 @@ def classify_text(title: str, body: str = "") -> Classification:
     else:
         core_subs = [s for s in (core.get("subsystem") or []) if s != "misc"]
         subs = core_subs or sorted(subsystems_from_text(full))
-    has_log = any(_looks_like_log_line(l) for l in (full or "").splitlines()[:200])
+    has_log = any(_looks_like_log_line(line) for line in (full or "").splitlines()[:200])
     primary_sub = subs[0] if subs else "unclassified"
     primary_fc = fault_classes[0] if fault_classes else "unclassified"
     # A patch subject naming a concrete subsystem (nvmet, ata, ext4, …) is a

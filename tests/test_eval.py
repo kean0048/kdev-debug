@@ -163,6 +163,40 @@ def test_dump_writes_raw_results(tmp_path):
     assert data["result"]["findings"]
 
 
+def test_repeat_reports_stability(capsys):
+    from evals.run_eval import main
+    assert main(["--only", "oom", "--repeat", "3", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["runs"]) == 3
+    assert data["stability"]["runs"] == 3
+    assert data["stability"]["detected_all"] == data["stability"]["cases"]
+    assert data["stability"]["unstable_cases"] == {}
+    assert data["metrics"]["cases"] == data["stability"]["cases"]
+
+
+def test_result_out_records_metadata(tmp_path):
+    from evals.run_eval import main
+    out = tmp_path / "results" / "run.json"
+    assert main(["--only", "firmware", "--repeat", "2",
+                 "--result-out", str(out), "--temperature", "0"]) == 0
+    data = json.loads(out.read_text())
+    assert data["metadata"]["repeats"] == 2
+    assert data["metadata"]["live"] is False
+    assert data["metadata"]["cases"] == ["firmware-load-fail"]
+    assert data["metadata"]["git_head"] != ""
+    assert data["stability"]["cases"] == 1
+    assert [r["run"] for r in data["runs"]] == [1, 2]
+
+
+def test_repeat_rejects_zero():
+    from evals.run_eval import main
+    try:
+        main(["--only", "oom", "--repeat", "0"])
+        raise AssertionError("repeat=0 must be rejected")
+    except SystemExit as e:
+        assert e.code == 2
+
+
 def test_knowledge_db_injects_recall(tmp_path, capsys):
     from evals.make_kb_fixture import build
     from evals.run_eval import main

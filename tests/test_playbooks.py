@@ -1,8 +1,12 @@
 from dmesg_agent.executors import ExecResult
 from dmesg_agent.passwds import PassResolver
 from dmesg_agent.playbooks import (
-    CollectCmd, DEEP_BY_SUBSYSTEM, _run, run_deep, run_prefetch,
-    subsystems_from_signatures, subsystems_from_text,
+    CollectCmd,
+    _run,
+    run_deep,
+    run_prefetch,
+    subsystems_from_signatures,
+    subsystems_from_text,
 )
 
 
@@ -59,7 +63,6 @@ def test_deep_exclude_skips_previous_commands():
 
 
 def test_deep_skips_without_password():
-    ex = RecExecutor()
     # mimic a real LocalExecutor with resolver=none: skip when no password is available
     from dmesg_agent.executors import LocalExecutor
 

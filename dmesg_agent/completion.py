@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import sys
 
+from .logutil import get_logger
+
+log = get_logger("completion")
 BUILTIN_COMMANDS = ("config", "check", "eval", "cases", "score", "plugins",
                     "completion")
 
@@ -25,8 +28,8 @@ def _command_names() -> list[str]:
         for meta in plugin_framework.load_plugins().all_meta():
             if meta.kind == "command":
                 names.add(meta.name)
-    except Exception:  # completion must never break the shell
-        pass
+    except Exception as e:  # completion must never break the shell
+        log.debug("plugin command discovery failed: %s", e)
     return sorted(names)
 
 
@@ -35,18 +38,18 @@ def _parsers() -> dict:
     try:
         from .cli import build_parser
         parsers[""] = build_parser()
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("core parser unavailable for completion: %s", e)
     try:
         from .plugins.learn import build_parser as learn_parser
         parsers["learn"] = learn_parser()
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("learn parser unavailable for completion: %s", e)
     try:
         from .plugins.web import build_parser as web_parser
         parsers["web"] = web_parser()
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug("web parser unavailable for completion: %s", e)
     return parsers
 
 

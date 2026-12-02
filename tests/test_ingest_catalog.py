@@ -226,7 +226,7 @@ def test_auto_years_newest_first():
     years = list(_auto_years(SimpleNamespace(auto_since_year=2024)))
     assert years[-1] == 2024
     assert years[0] == datetime.now().year
-    assert all(newer > older for newer, older in zip(years, years[1:]))
+    assert all(newer > older for newer, older in zip(years, years[1:], strict=False))
 
 
 def test_auto_years_default_is_last_two():

@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import sys
 
-from ..knowledge import (KnowledgeError, find_confirmed_cases, host_history,
-                         log_fingerprint, resolve_db_path)
+from ..knowledge import (
+    KnowledgeError,
+    find_confirmed_cases,
+    host_history,
+    log_fingerprint,
+    resolve_db_path,
+)
 from ..prompts import render_history
 from . import register
 
