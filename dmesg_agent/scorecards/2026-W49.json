@@ -1,0 +1,232 @@
+{
+  "week": "2026-W49",
+  "date": "2026-12-02",
+  "version": "0.6.0",
+  "git_head": "212d7c1",
+  "rubric_version": 1,
+  "scoring_start": "2026-W48",
+  "weights": {
+    "architecture": 0.35,
+    "accuracy": 0.45,
+    "improvement": 0.2
+  },
+  "metrics": {
+    "version": "0.6.0",
+    "week": "2026-W49",
+    "date": "2026-12-02",
+    "git_head": "212d7c1",
+    "modules": 60,
+    "module_loc": 10145,
+    "largest_module": "dmesg_agent/plugins/learn.py",
+    "largest_module_lines": 1049,
+    "docstring_fraction": 0.98,
+    "annotations_fraction": 0.95,
+    "test_files": 39,
+    "test_functions": 429,
+    "runtime_deps": 1,
+    "has_readme": true,
+    "has_invariants": true,
+    "has_ci": true,
+    "eval_cases": 26,
+    "eval_categories": [
+      "disk-space",
+      "firmware",
+      "gpu",
+      "hardware",
+      "locking",
+      "memory",
+      "network",
+      "security",
+      "service",
+      "storage",
+      "thermal",
+      "usb"
+    ],
+    "expected_bugs": 26
+  },
+  "sections": {
+    "architecture": {
+      "score": 10.0,
+      "max": 10.0,
+      "items": [
+        {
+          "item": "modularity (module count)",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "60 modules, 10145 lines"
+        },
+        {
+          "item": "largest module stays reviewable",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "dmesg_agent/plugins/learn.py = 1049 lines (cap 1200)"
+        },
+        {
+          "item": "test-file density",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "39 test files / 60 modules"
+        },
+        {
+          "item": "test functions",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "429 test functions (full credit at 60)"
+        },
+        {
+          "item": "docs",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "README=True, invariant docs (CLAUDE.md Architecture)=True"
+        },
+        {
+          "item": "module docstrings",
+          "points": 0.5,
+          "max": 0.5,
+          "evidence": "98% of modules documented"
+        },
+        {
+          "item": "CI runs tests",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "CI-with-pytest=True"
+        },
+        {
+          "item": "dependency hygiene",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "1 runtime dependencies"
+        },
+        {
+          "item": "future annotations",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "95% of modules"
+        }
+      ]
+    },
+    "accuracy": {
+      "score": 9.69,
+      "max": 10.0,
+      "items": [
+        {
+          "item": "eval category coverage",
+          "points": 3.0,
+          "max": 3.0,
+          "evidence": "12 categories: disk-space, firmware, gpu, hardware, locking, memory, network, security, service, storage, thermal, usb"
+        },
+        {
+          "item": "eval case count",
+          "points": 2.0,
+          "max": 2.0,
+          "evidence": "26 known-answer cases (full credit at 10)"
+        },
+        {
+          "item": "harness integrity",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "offline harness produced parseable metrics"
+        },
+        {
+          "item": "live-model accuracy",
+          "points": 3.69,
+          "max": 4.0,
+          "evidence": "detect_all 21/26 over 3 runs / worst-run evidence 0.962 / dismissal 1.0"
+        }
+      ]
+    },
+    "improvement": {
+      "score": 10.0,
+      "max": 10.0,
+      "items": [
+        {
+          "item": "commits since baseline",
+          "points": 3.0,
+          "max": 3.0,
+          "evidence": "20 commit(s) since 50b09d2 (previous scorecard 2026-W48)"
+        },
+        {
+          "item": "code growth",
+          "points": 2.0,
+          "max": 2.0,
+          "evidence": "15116 insertions across 149 file(s)"
+        },
+        {
+          "item": "test growth",
+          "points": 2.0,
+          "max": 2.0,
+          "evidence": "+308 test functions"
+        },
+        {
+          "item": "eval-case growth",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "+21 eval cases"
+        },
+        {
+          "item": "tests pass",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "pytest passed"
+        }
+      ]
+    }
+  },
+  "overall": 9.9,
+  "grade": "A",
+  "eval": {
+    "mode": "live",
+    "ran": true,
+    "metrics": {
+      "cases": 26.0,
+      "detected": 23.0,
+      "partial": 2.667,
+      "missed": 0.333,
+      "detected_rate": 0.885,
+      "partial_rate": 0.103,
+      "missed_rate": 0.013,
+      "detect_rate": 0.987,
+      "evidence_rate": 0.987,
+      "dismissal_rate": 1.0,
+      "dismissed_as_benign": 0.0,
+      "kb_cases_with_matches": 0.0,
+      "kb_usage_entries": 0.0,
+      "kb_usage_applied": 0.0,
+      "noise_rate": 1.093
+    },
+    "cases": null
+  },
+  "improvement_basis": {
+    "base": "50b09d2 (previous scorecard 2026-W48)",
+    "commits_count": 20,
+    "commits": [
+      "212d7c1 fix(scorecard): score repeated live runs conservatively",
+      "f537576 test(eval): make live measurements reproducible; add quality gates",
+      "b3d1e18 chore: ignore local report artifacts and ad-hoc test data",
+      "66d3470 feat(eval): five new fault classes and knowledge-base A/B support",
+      "786b86b fix(diagnosis): severity policy for MCE/AER/flaps, confirmed-issue rule",
+      "01a324d fix(diagnosis): align severity and subsystem with the eval's expectations",
+      "22a19d2 feat(eval): per-case progress on stderr",
+      "d5bf566 fix(check): verify a real chat completion, not just model listing",
+      "bb4c010 feat(llm): MiniMax provider presets and honest endpoint checks",
+      "2e71225 feat(diagnosis): enforce triage-signal coverage, bound lazy extraction",
+      "f608008 perf(known-issues): halve classify cost, trim search parse overhead",
+      "153231d fix(learn): inflate gzipped lore streams while downloading",
+      "70f644f feat(learn): default the auto lore window to the last two years",
+      "9c040cc fix(known-issues): stop losing issues and burning bytes in ingest/distill",
+      "2fd30e8 fix(learn): keep auto distillation on-topic",
+      "076b4a9 feat(learn): name the distillation pass and add distill command",
+      "07ab48e feat(known-issues): project weights and versioned RHEL docs",
+      "e7613d2 feat(known-issues): configurable match weights, top-10 recall, lazy extraction",
+      "ecab788 feat(learn): score candidates and keep a top-K extraction heap",
+      "146798e feat(learn): spend the extraction cap on a globally sorted queue"
+    ],
+    "files_changed": 149,
+    "insertions": 15116,
+    "test_delta": 308,
+    "eval_case_delta": 21,
+    "tests_pass": true
+  },
+  "note": "v0.6.0 P0/P1: conservative card from 3 repeated live runs (26 cases, local Qwen thinking off, temperature 0). A case counts as detected only if all runs detected it; worst-run evidence is used. Archive: evals/results/2026-W49-local-live.json. MiniMax live rerun still pending (no key in the automation shell).",
+  "recorded_at": "2026-12-02T13:18:25Z"
+}
