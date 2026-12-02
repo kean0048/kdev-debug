@@ -178,6 +178,32 @@ def test_context_plugin_injects_and_records(tmp_path):
     assert ctx.result["memory"]["status"] == "matched"
 
 
+def test_upsert_merges_tokens_and_keeps_richer_core(tmp_path):
+    db = tmp_path / "m.db"
+    conn = memory._connect(db)  # noqa: SLF001 - store primitive under test
+    rich = dict(fp_kind="evidence", fingerprint="abc",
+                core={"kind": "struct", "sig": ["nvme", "io-error"]},
+                tokens=["nvme", "io-error", "timeout"], subsystem="storage",
+                fault_class="nvme", title="t", root_cause="r", observations=3,
+                confidence=0.7, status="candidate",
+                provenance=[{"source": "case", "case_id": 1}],
+                first_seen="2026-01-01", last_seen="2026-02-01")
+    memory._upsert(conn, rich)
+    sparse = dict(rich, core={"kind": "struct", "sig": ["nvme"]},
+                  tokens=["nvme", "reset"],
+                  provenance=[{"source": "known-issue:lore", "source_id": "m@x"}],
+                  observations=1)
+    memory._upsert(conn, sparse)
+    conn.commit()
+    row = conn.execute("SELECT tokens_json, core_json, observations, "
+                       "provenance_json FROM memory").fetchone()
+    conn.close()
+    assert set(json.loads(row["tokens_json"])) == {"nvme", "io-error", "timeout", "reset"}
+    assert json.loads(row["core_json"])["sig"] == ["nvme", "io-error"]
+    assert row["observations"] == 3
+    assert len(json.loads(row["provenance_json"])) == 2
+
+
 def test_report_hides_absent_memory_store():
     from dmesg_agent.report import _memory_appendix
     out: list[str] = []

@@ -124,8 +124,8 @@ def _event(conn, memory_id: int | None, action: str, detail: dict | None = None)
 def _upsert(conn, entry: dict) -> None:
     """Insert or merge one entry; an existing promoted status is preserved."""
     row = conn.execute(
-        "SELECT id, status, observations, provenance_json FROM memory "
-        "WHERE fp_kind=? AND fingerprint=?",
+        "SELECT id, status, observations, provenance_json, tokens_json, core_json "
+        "FROM memory WHERE fp_kind=? AND fingerprint=?",
         (entry["fp_kind"], entry["fingerprint"])).fetchone()
     provenance = json.dumps(entry.get("provenance") or [], ensure_ascii=False)
     if row is None:
@@ -151,6 +151,17 @@ def _upsert(conn, entry: dict) -> None:
         old_prov = []
     merged = {json.dumps(p, sort_keys=True, ensure_ascii=False): p
               for p in old_prov + (entry.get("provenance") or [])}
+    # merge tokens (union) and prefer the richer core — never let a later,
+    # sparser source degrade a previously good recall signal
+    old_tokens = set(_tokens(row["tokens_json"]))
+    old_core = {}
+    try:
+        old_core = json.loads(row["core_json"] or "{}")
+    except json.JSONDecodeError:
+        old_core = {}
+    new_core = entry.get("core") or {}
+    rich = new_core if len(new_core.get("sig") or []) >= len(old_core.get("sig") or []) \
+        else old_core
     conn.execute(
         "UPDATE memory SET core_json=?, tokens_json=?, subsystem=?, fault_class=?, "
         "severity=COALESCE(NULLIF(?, ''), severity), title=?, root_cause=?, "
@@ -158,7 +169,7 @@ def _upsert(conn, entry: dict) -> None:
         "provenance_json=?, first_seen=CASE WHEN first_seen='' THEN ? "
         "WHEN ?<>'' AND ?<first_seen THEN ? ELSE first_seen END, "
         "last_seen=MAX(last_seen, ?) WHERE id=?",
-        (json.dumps(entry.get("core") or {}), json.dumps(entry.get("tokens") or []),
+        (json.dumps(rich), json.dumps(sorted(old_tokens | set(entry.get("tokens") or []))),
          entry.get("subsystem", ""), entry.get("fault_class", ""),
          entry.get("severity", ""), entry.get("title", ""), entry.get("root_cause", ""),
          int(entry.get("observations", 0)), float(entry.get("confidence", 0.5)),
