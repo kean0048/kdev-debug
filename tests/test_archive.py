@@ -51,6 +51,20 @@ def _payload(run_uuid="u1", text="[ 1.0] EXT4-fs error (device sda1)"):
         base_url="http://llm", model="m")
 
 
+def test_archive_records_learning_context():
+    payload = build_archive(
+        run_uuid="u2", host="h",
+        bundle=RawBundle(dmesg_text="[1.0] x", kernel_version="k", distro="d",
+                         source="file:t"),
+        blocks=[], blocks_text="",
+        memory_text="MEM-1 prior", known_issues_text="KI-1",
+        exchanges=[], result=None, verify=None, argv=[])
+    assert payload["schema"] == 2
+    assert payload["context"]["memory_text"] == "MEM-1 prior"
+    assert payload["context"]["known_issues_text"] == "KI-1"
+    assert payload["context"]["history_text"] == ""
+
+
 def test_write_and_load_archive(tmp_path):
     path = write_run_archive(_payload(), root=tmp_path)
     data = load_run_archive(path)

@@ -87,13 +87,15 @@ def _bounded_log(text: str) -> tuple[str, bool]:
 def build_archive(*, run_uuid: str, host: str, bundle, blocks, blocks_text: str,
                   prefetch_text: str = "", scan_text: str = "", changes_text: str = "",
                   source_text: str = "", facts_text: str = "",
+                  history_text: str = "", issue_text: str = "",
+                  known_issues_text: str = "", memory_text: str = "",
                   exchanges: list[dict] | None = None,
                   result: dict | None = None, verify: dict | None = None,
                   argv: list[str] | None = None, error: str | None = None,
                   base_url: str = "", model: str = "") -> dict:
     dmesg, truncated = _bounded_log(bundle.dmesg_text)
     return {
-        "schema": 1,
+        "schema": 2,
         "version": __version__,
         "run_uuid": run_uuid,
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -113,6 +115,14 @@ def build_archive(*, run_uuid: str, host: str, bundle, blocks, blocks_text: str,
         "changes_text": changes_text,
         "source_text": source_text,
         "facts_text": facts_text,
+        # what the model was told beyond the raw data — essential to replay a
+        # run and to measure whether memory/known-issue context changed it
+        "context": {
+            "history_text": history_text,
+            "issue_text": issue_text,
+            "known_issues_text": known_issues_text,
+            "memory_text": memory_text,
+        },
         "exchanges": exchanges or [],
         "result": result,
         "verify": verify,

@@ -1,7 +1,7 @@
 """The three-tier contract and severity policy must survive prompt edits."""
 
 from dmesg_agent.collectors.base import RawBundle
-from dmesg_agent.prompts import SYSTEM_PROMPT, build_messages
+from dmesg_agent.prompts import SYSTEM_PROMPT, VERDICT_SYSTEM, build_messages
 
 
 def test_three_tier_and_verbatim_contract_present():
@@ -18,6 +18,12 @@ def test_severity_policy_pins_stalls_and_process_crashes():
     assert "high at minimum" in SYSTEM_PROMPT
     assert "never benign" in SYSTEM_PROMPT
     assert "Core dumped" in SYSTEM_PROMPT
+
+
+def test_verdict_prompt_shares_the_severity_floor():
+    # deep verification must not undo the analysis-stage severity policy
+    assert "at least high" in VERDICT_SYSTEM
+    assert "never dismissed as benign" in VERDICT_SYSTEM
 
 
 def test_memory_and_known_issues_sections_marked_non_evidence():
