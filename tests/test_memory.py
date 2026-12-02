@@ -178,6 +178,22 @@ def test_context_plugin_injects_and_records(tmp_path):
     assert ctx.result["memory"]["status"] == "matched"
 
 
+def test_report_hides_absent_memory_store():
+    from dmesg_agent.report import _memory_appendix
+    out: list[str] = []
+    _memory_appendix(out, {"memory": {"status": "no-store", "store": "/x"}})
+    _memory_appendix(out, {"memory": {"status": "disabled"}})
+    assert out == []  # optional feature: no nagging when never set up
+    _memory_appendix(out, {"memory": {"status": "no-match"}})
+    assert any("0 matches" in line for line in out)
+
+
+def test_memory_subcommands_complete(tmp_path):
+    from dmesg_agent.completion import complete
+    assert "promote" in complete(["memory", "prom"])
+    assert "--db" in complete(["memory", "--d"])
+
+
 def test_cli_dispatches_memory_command(tmp_path, capsys):
     from dmesg_agent.cli import _run_cli
     db = tmp_path / "empty.db"

@@ -481,16 +481,14 @@ def _known_issues_appendix(out: list[str], result: dict) -> None:
 def _memory_appendix(out: list[str], result: dict) -> None:
     """Show whether declarative memory was consulted (including zero matches)."""
     mem = result.get("memory")
-    if not isinstance(mem, dict) or mem.get("status") == "disabled":
+    if not isinstance(mem, dict) or mem.get("status") in ("disabled", "no-store"):
         return
+    # memory is optional: a user who never ran `memory build` gets no mention
+    # of it in the report
     status = str(mem.get("status", ""))
     out.append("## Appendix: long-term memory recall\n")
     out.append("> Prior confirmed outcomes / extracted known issues — context only. "
                "Every evidence quote still comes from this host.\n")
-    if status == "no-store":
-        out.append(f"- Store: `{_esc(mem.get('store', '?'))}` (not found) — run "
-                   "`dmesg-agent memory build` to seed it.\n")
-        return
     if status == "error":
         out.append(f"- Recall failed: {_esc(mem.get('error', '?'))}.\n")
         return

@@ -50,6 +50,11 @@ def _parsers() -> dict:
         parsers["web"] = web_parser()
     except Exception as e:
         log.debug("web parser unavailable for completion: %s", e)
+    try:
+        from .plugins.memory_cmd import build_parser as memory_parser
+        parsers["memory"] = memory_parser()
+    except Exception as e:
+        log.debug("memory parser unavailable for completion: %s", e)
     return parsers
 
 
@@ -109,6 +114,14 @@ def complete(words: list[str]) -> list[str]:
         return [opt for opt in _option_strings(parser) if opt.startswith(current)]
     if not prior:
         return [name for name in commands if name.startswith(current)]
+    if command and parser is not None:
+        # subcommand names (memory build|list|promote|…, future parsers)
+        import argparse as _ap
+        for action in parser._actions:  # noqa: SLF001 - introspection by design
+            if isinstance(action, _ap._SubParsersAction):  # noqa: SLF001
+                hits = [c for c in action.choices if c.startswith(current)]
+                if hits:
+                    return hits
     return []
 
 
