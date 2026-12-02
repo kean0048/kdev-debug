@@ -57,6 +57,30 @@ Verify afterwards:
 - `pip install dmesg-agent==X.Y.Z` in a clean venv; `dmesg-agent --version`.
 - <https://pypi.org/project/dmesg-agent/> shows the release.
 
+## One-time setup (needs a human, browser + GitHub)
+
+Not required until you actually want `pip install dmesg-agent` to work.
+Nothing below is needed for GitHub Releases.
+
+1. **Create the PyPI project record** (one upload is enough to reserve the
+   name): on pypi.org → Your projects → "Add a new project" → upload the wheel
+   and sdist from `dist/` (built by the Release workflow, or `python -m build`)
+   with "Provenance" checked. Name: `dmesg-agent`.
+2. **Trusted publisher** on pypi.org, same project page → Publishing →
+   "Add a new pending publisher":
+   - Owner: `kean0048`
+   - Repository name: `kdev-debug`
+   - Workflow name: `release.yml`
+   - Environment name: leave empty
+3. **GitHub side**: repo Settings → Secrets and variables → Actions →
+   Variables → New repository variable `PYPI_PUBLISH` = `true`. Also consider
+   adding secret `MINIMAX_API_KEY` there — the known-issue workflow then runs
+   weekly extraction automatically (raises root-cause coverage).
+
+Verification: push a tag and the Release job's "Publish to PyPI" step must show
+two uploads (`dmesg_agent-X.Y.Z-py3-none-any.whl`, `dmesg-agent-X.Y.Z.tar.gz`)
+and `pip download dmesg-agent==X.Y.Z` resolves.
+
 ## Troubleshooting
 
 | Error | Cause / fix |
