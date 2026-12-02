@@ -5,6 +5,15 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ## [Unreleased]
 
+### Measured
+
+- Memory A/B (26 cases × 3 repeats, local Qwen, temp 0, 365 known-issue-derived
+  candidates): gate passed with no regression (detection 21/26 unchanged,
+  worst-run evidence unchanged, noise 1.08 vs 1.12) and no measurable gain on
+  the synthetic suite — as expected for single-fault cases the model already
+  solves. Candidates stay unpromoted; the loop is validated, the corpus is not.
+  Raw runs: `evals/results/2026-W49-memory-ab.json`, report in `docs/MEMORY.md`.
+
 ### Fixed
 
 - Severity policy now pins the floor for watchdog lockups / RCU stalls / stuck

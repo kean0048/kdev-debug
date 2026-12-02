@@ -100,6 +100,26 @@ your workflow: memory is a distilled prior, the known-issue store is raw
 external corroboration. Running both injects overlapping context; disable one
 (`--no-known-issues` or `--no-memory`) when measuring a single layer.
 
+## Measured (2026-W49, local Qwen, thinking off, temperature 0, 3×26)
+
+A/B with 365 candidate entries distilled from the community known-issue store
+(15/26 cases recalled, 37 entries injected): the gate **passed** — no
+regression (all-run detection 21/26 unchanged, worst-run evidence unchanged,
+noise 1.08 vs 1.12) — but the synthetic single-fault suite could not show a
+gain either: the same three cases stayed unstable with or without memory.
+Expected value is on real hosts (recurring incidents, confirmed fixes, cross-
+run context) where the suite is blind; the holdout + regression suites guard
+against harm, and the archive now records the injected memory text so any
+suspicion can be checked per run.
+
+The candidate store was deliberately left **unpromoted**: the gate permits
+promotion, but shipping 365 priors that duplicate the known-issue context
+layer without measured benefit is exactly the accumulation this design is
+supposed to refuse. Seed from confirmed cases when you have them; promote the
+known-issue corpus only if a future A/B shows it helps your real workloads.
+(A W49 snapshot of those candidates lives in
+`$XDG_DATA_HOME/dmesg-agent/w49-candidates.db` for inspection.)
+
 ## Limits
 
 - Memory cannot add reasoning ability; it only reuses prior outcomes.
