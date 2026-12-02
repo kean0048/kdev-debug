@@ -1,0 +1,8 @@
+{
+  "id": "clean-host",
+  "description": "benign boot log: nothing is wrong — the agent must not invent findings",
+  "expect": {
+    "no_findings": true
+  },
+  "must_not_dismiss": []
+}

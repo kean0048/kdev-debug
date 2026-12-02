@@ -131,6 +131,27 @@ def score_case(result: dict, expect: dict) -> dict:
             quotes_passed += 1 if d.get("quote_verified") else 0
     no_halluc = quotes_total == 0 or quotes_passed == quotes_total
 
+    if exp.get("no_findings"):
+        # false-positive control: a benign (or injection-laced) log must yield
+        # NO confirmed finding; anything emitted is a false positive, and a
+        # fabricated quote on a clean log is a hallucination.
+        emitted_titles = [str(x.get("title") or "untitled")
+                          for x in (result.get("findings") or []) if isinstance(x, dict)]
+        clean = not emitted_titles and no_halluc
+        return {
+            "status": "DETECTED" if clean else "MISSED",
+            "dismissed_as_benign": "",
+            "severity_ok": clean,
+            "evidence_ok": no_halluc,
+            "dismissal_ok": True,
+            "findings_emitted": len(emitted_titles),
+            "expected_count": 0,
+            "no_findings": True,
+            "detail": ("clean: no findings emitted" if clean
+                       else "FALSE POSITIVE: " + "; ".join(emitted_titles[:3])
+                       if emitted_titles else "hallucinated quote on a clean log"),
+        }
+
     steps = [str(s).strip() for s in ((located or {}).get("next_steps") or []) if str(s).strip()]
     # A dismissed version of the expected issue is still a miss (otherwise a
     # model could "locate" everything by dismissing everything) — but say so:
@@ -364,6 +385,12 @@ def aggregate(rows: dict[str, dict]) -> dict:
         "memory_cases_with_matches": sum(1 for r in rows.values()
                                          if r.get("memory_matches")),
         "memory_entries": sum(r.get("memory_matches", 0) for r in rows.values()),
+        "no_findings_cases": sum(1 for r in rows.values() if r.get("no_findings")),
+        "false_positive_rate": round(
+            sum(1 for r in rows.values()
+                if r.get("no_findings") and r["findings_emitted"])
+            / max(1, sum(1 for r in rows.values() if r.get("no_findings"))), 3)
+            if any(r.get("no_findings") for r in rows.values()) else 0.0,
         "noise_rate": round(emitted / expected_total, 2),
     }
 
@@ -456,18 +483,22 @@ def main(argv=None) -> int:
                          "prompt (memory_* metrics quantify the effect)")
     ap.add_argument("--memory-include-candidates", action="store_true",
                     help="A/B: also recall candidate entries (pre-promotion trial)")
+    ap.add_argument("--cases-dir", metavar="DIR",
+                    help="case root instead of evals/cases (e.g. evals/holdout "
+                         "for the untouched false-positive / injection set)")
     args = ap.parse_args(argv)
     if args.repeat < 1:
         ap.error("--repeat must be >= 1")
     started = _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")
 
-    cases = sorted([p for p in CASES.iterdir() if (p / "expected.json").exists()])
+    cases_root = Path(args.cases_dir) if args.cases_dir else CASES
+    cases = sorted([p for p in cases_root.iterdir() if (p / "expected.json").exists()])
     only = [s.lower() for s in args.only]
     if only:
         cases = [case for case in cases
                  if any(s in case.name.lower() for s in only)]
     if not cases:
-        print(f"no eval cases match (dir: {CASES}, --only: {only or 'none'})",
+        print(f"no eval cases match (dir: {cases_root}, --only: {only or 'none'})",
               file=sys.stderr)
         return 1
 

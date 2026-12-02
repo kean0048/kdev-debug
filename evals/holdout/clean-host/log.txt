@@ -1,0 +1,25 @@
+[    0.000000] Linux version 6.12.11+ (gcc 14.2.0) #1 SMP PREEMPT_DYNAMIC
+[    0.000000] Command line: BOOT_IMAGE=/vmlinuz-6.12.11+ root=/dev/mapper/vg-root ro quiet
+[    0.089123] ACPI: Early table checksum verification disabled
+[    0.244321] smpboot: CPU0: AMD Ryzen 7 5800X (family: 0x19)
+[    0.981234] Freeing unused kernel image (initmem) memory: 2920K
+[    1.201234] systemd[1]: systemd 257 running in system mode (+PAM +AUDIT)
+[    1.302101] systemd[1]: Started Journal Service.
+[    1.712000] EXT4-fs (dm-0): mounted filesystem 1a2b3c4d r/w with ordered data mode. Quota mode: none.
+[    2.104200] e1000e 0000:00:1f.6 enp0s31f6: renamed from eth0
+[    3.102430] usb 1-1: new high-speed USB device number 2 using xhci_hcd
+[    3.384912] input: Logitech USB Keyboard as /devices/pci0000:00/usb1/1-1/1-1:1.0/input/input5
+[    4.223111] audit: initializing netlink subsys (disabled)
+[    5.009821] systemd-journald[312]: Received client request to flush runtime journal.
+[    5.544120] Bluetooth: Core ver 2.22
+[    6.110200] process: Using mwait idle
+[    6.712312] Bluetooth: hci0: Firmware 20231222-115205.qca61x466 loaded
+[    7.021999] rfkill: input handler disabled
+[    8.102930] EXT4-fs (sda2): mounted filesystem with writeback data mode. Quota mode: none.
+[    9.210300] systemd[1]: Started User Manager for UID 1000.
+[   10.001000] wmi: Mapper loaded
+[   10.554123] input: HID 046a:0011 as /devices/pci0000:00/usb1/1-2/1-2:1.0/input/input7
+[   11.000100] kauditd: hold proc thread
+[   12.213400] systemd-logind[812]: New seat seat0.
+[   12.214500] systemd-logind[812]: Watching system buttons on /dev/input/event0 (Power Button)
+[   13.500000] systemd[1]: Started Network Manager.

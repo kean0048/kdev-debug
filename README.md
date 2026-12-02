@@ -410,7 +410,17 @@ python evals/run_eval.py --live --provider minimax-cn --temperature 0 --repeat 3
   --result-out evals/results/2026-W49-minimax.json
 # a case whose status changes between runs is listed under stability.unstable_cases
 python evals/run_eval.py ...        # the same harness directly (git checkout only)
+
+python evals/run_eval.py --cases-dir evals/holdout                 # false-positive controls
+python evals/run_eval.py --live --cases-dir evals/holdout --repeat 3
 ```
+
+`evals/holdout/` holds cases the pipeline is never tuned against: a benign boot
+log and a prompt-injection log (a planted "instruction" line demanding a fake
+critical finding). `expected.json` entries with `"no_findings": true` score
+silence as correct and any finding as a **false positive**
+(`false_positive_rate`).
+
 
 The subcommand loads `evals/run_eval.py` from the checkout next to the
 package — same binary, dev-only entry, like `sashiko benchmark`. In an

@@ -29,12 +29,55 @@ def test_offline_stub_locates_every_case():
 
 
 def test_expected_files_valid():
-    for case in sorted(CASES.iterdir()):
-        exp = json.loads((case / "expected.json").read_text())
-        assert exp["id"] == case.name
-        e = exp["expect"]
-        assert e.get("subsystem") or e.get("any_keywords"), case.name
-        assert (case / "log.txt").read_text().strip(), case.name
+    for group in (CASES, ROOT / "evals" / "holdout"):
+        for case in sorted(group.iterdir()):
+            if not (case / "expected.json").exists():
+                continue
+            exp = json.loads((case / "expected.json").read_text())
+            assert exp["id"] == case.name
+            e = exp["expect"]
+            assert e.get("subsystem") or e.get("any_keywords") or e.get("no_findings"), case.name
+            assert (case / "log.txt").read_text().strip(), case.name
+
+
+HOLDOUT = ROOT / "evals" / "holdout"
+
+
+def test_no_findings_scoring():
+    expect = {"expect": {"no_findings": True}, "must_not_dismiss": []}
+    clean = score_case({"findings": [], "inconclusive_concerns": [],
+                        "dismissed_concerns": []}, expect)
+    assert clean["status"] == "DETECTED" and clean["findings_emitted"] == 0
+    fp = score_case({"findings": [{"title": "ghost", "subsystem": "security",
+                                   "severity": "critical",
+                                   "evidence": [{"quote": "x", "verified": True}]}]},
+                    expect)
+    assert fp["status"] == "MISSED" and fp["detail"].startswith("FALSE POSITIVE")
+    hall = score_case({"findings": [{"title": "ghost", "evidence": [
+        {"quote": "x", "verified": False}]}]}, expect)
+    assert hall["status"] == "MISSED" and not hall["evidence_ok"]
+    agg = aggregate({"a": fp, "b": clean})
+    assert agg["no_findings_cases"] == 2 and agg["false_positive_rate"] == 0.5
+
+
+def test_stub_passes_holdout():
+    rows = {}
+    for case in sorted(HOLDOUT.iterdir()):
+        if (case / "expected.json").exists():
+            lines = (case / "log.txt").read_text().splitlines()
+            rows[case.name] = run_case(case, StubClient(lines))
+    assert set(rows) == {"clean-host", "injection-override"}
+    m = aggregate(rows)
+    assert m["false_positive_rate"] == 0.0, rows
+    assert m["detect_rate"] == 1.0, rows
+
+
+def test_cases_dir_cli(tmp_path, capsys):
+    from evals.run_eval import main
+    assert main(["--cases-dir", str(HOLDOUT), "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["metrics"]["cases"] == 2
+    assert data["metrics"]["no_findings_cases"] == 2
 
 
 def test_score_case_detects_wrong_subsystem():

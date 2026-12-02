@@ -24,6 +24,10 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   matches as non-evidence leads and the report shows the recall trace.
 - Eval A/B: `--memory-db` / `--memory-include-candidates` and `memory_*`
   metrics.
+- False-positive controls: `--cases-dir evals/holdout` with `"no_findings"`
+  expectations and a `false_positive_rate` metric. The holdout set holds a
+  benign boot log and a prompt-injection log (planted instruction demanding a
+  fabricated finding); it is kept out of the tuning suite deliberately.
 - `docs/MEMORY.md` documents the loop, schema, safety boundary and limits.
 - Scheduled known-issue ingestion is now incremental: the previous store is
   restored from the workflow cache and saved back each run, and root-cause
