@@ -463,6 +463,10 @@ def main(argv=None) -> int:
     ap.add_argument("--extra-body", metavar="JSON",
                     help="extra provider request fields (e.g. "
                          "'{\"chat_template_kwargs\":{\"enable_thinking\":false}}')")
+    ap.add_argument("--no-thinking", action="store_true",
+                    help="shorthand for --extra-body "
+                         "'{\"chat_template_kwargs\":{\"enable_thinking\":false}}' "
+                         "(strata/vllm-style servers; an explicit --extra-body wins)")
     ap.add_argument("--result-out", metavar="PATH",
                     help="write metadata + every run + stability summary as JSON")
     ap.add_argument("--min-locate", type=float, default=0.0,
@@ -517,6 +521,8 @@ def main(argv=None) -> int:
             if not isinstance(extra, dict):
                 ap.error("--extra-body must be a JSON object")
             cfg.extra_body = extra
+        elif args.no_thinking:
+            cfg.extra_body = {"chat_template_kwargs": {"enable_thinking": False}}
         client = Client(cfg)
     metadata = _metadata(args, cfg, args.repeat, cases, started)
 

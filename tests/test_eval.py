@@ -231,6 +231,26 @@ def test_result_out_records_metadata(tmp_path):
     assert [r["run"] for r in data["runs"]] == [1, 2]
 
 
+def test_no_thinking_flag_wires_extra_body(monkeypatch):
+    import evals.run_eval as re_mod
+    seen = {}
+
+    class FakeClient:
+        last_finish_reason = None
+        last_model = "m"
+
+        def __init__(self, cfg):
+            seen["cfg"] = cfg
+
+        def chat(self, messages, retries=0, stream_cb=None):
+            raise re_mod.LLMError("down")
+
+    monkeypatch.setattr(re_mod, "Client", FakeClient)
+    assert re_mod.main(["--live", "--no-thinking",
+                        "--base-url", "http://127.0.0.1:1", "--only", "oom"]) == 0
+    assert seen["cfg"].extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
 def test_repeat_rejects_zero():
     from evals.run_eval import main
     try:
