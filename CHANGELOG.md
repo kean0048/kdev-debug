@@ -48,6 +48,9 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   live-model A/B hook for the known-issue store.
 - README reflects the real case-library/fast-path behavior and the ephemeral
   nature of the scheduled known-issue store.
+- PyPI Trusted Publishing is fully wired (OIDC, no token) behind a
+  `PYPI_PUBLISH` repository variable; `docs/RELEASING.md` has the one-time
+  pending-publisher fields and troubleshooting.
 
 ### Fixed
 

@@ -674,7 +674,7 @@ no LLM credentials, so its artifact carries the issue/fingerprint index; run
 .venv/bin/mypy                                           # typed-core allowlist (pyproject)
 ```
 
-CI runs on every push/PR (ruff, mypy, pytest with an 82% line-coverage gate on Python 3.10–3.13, offline `dmesg-agent eval`, CLI smoke, sdist/wheel build). Releases: bump `dmesg_agent/__version__` (the single version source — `pyproject.toml` reads it dynamically), tag the commit `vX.Y.Z` and push the tag — the Release workflow runs the same gates, guards tag==version, runs the offline eval, and publishes a GitHub Release with the sdist/wheel (PyPI Trusted Publishing is pre-wired but commented until pypi.org is configured).
+CI runs on every push/PR (ruff, mypy, pytest with an 82% line-coverage gate on Python 3.10–3.13, offline `dmesg-agent eval`, CLI smoke, sdist/wheel build). Releases: bump `dmesg_agent/__version__` (the single version source — `pyproject.toml` reads it dynamically), tag the commit `vX.Y.Z` and push the tag — the Release workflow runs the same gates, guards tag==version, runs the offline eval, and publishes a GitHub Release with the sdist/wheel. PyPI Trusted Publishing is wired with GitHub OIDC (no stored token) and stays off until the `PYPI_PUBLISH` repository variable is set; see `docs/RELEASING.md` for the one-time PyPI pending-publisher fields.
 
 ## Research notes (local projects and external tools)
 
