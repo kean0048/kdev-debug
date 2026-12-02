@@ -107,6 +107,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="skip community known-issue recall in the analysis prompt")
     p.add_argument("--no-lazy-extract", action="store_true",
                    help="do not fetch/extract unextracted known issues on demand")
+    p.add_argument("--memory-db", metavar="PATH",
+                   help="declarative long-term memory store "
+                        "(default: $XDG_DATA_HOME/dmesg-agent/memory.db, "
+                        "or DMESG_AGENT_MEMORY_DB)")
+    p.add_argument("--no-memory", action="store_true",
+                   help="skip long-term memory recall in the analysis prompt")
     p.add_argument("--host-id", metavar="ID",
                    help="host identity for the case library (default: the analyzed machine's "
                         "machine-id; file mode falls back to the log path)")
@@ -676,6 +682,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
             make_stream=ctx.make_stream, history_text=ctx.history_text,
             facts_text=ctx.facts_text, issue_text=ctx.issue_text,
             known_issues_text=ctx.known_issues_text,
+            memory_text=ctx.memory_text,
             required_signals=required_signals)
         if ctx.known_cases and ctx.result is not None \
                 and ctx.result.get("inconclusive_concerns"):

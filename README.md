@@ -71,6 +71,11 @@ dmesg-agent learn --only iwlwifi --extract     # distill one subsystem
 dmesg-agent learn                              # full catalog ingest (issues only)
 dmesg-agent learn --mbox lore.mbox --verbose   # explicit lore mbox instead
 dmesg-agent learn --tracker-query 'nvme timeout' --bugzilla https://bugzilla.kernel.org --launchpad
+
+# declarative long-term memory (outcome memory; see docs/MEMORY.md)
+dmesg-agent memory build
+dmesg-agent memory stats
+dmesg-agent memory promote --baseline base.json --candidate mem.json
 ```
 
 Every command supports `--help`; the complete option and subcommand reference follows the examples.
@@ -162,6 +167,8 @@ Pipeline switches:
 | `--known-issues-db PATH` | community known-issue store for diagnosis-time recall (or env `DMESG_AGENT_KNOWN_ISSUES_DB`) |
 | `--no-known-issues` | skip community known-issue recall in the analysis prompt |
 | `--no-lazy-extract` | do not fetch/extract unextracted top matches during diagnosis |
+| `--memory-db PATH` | declarative memory store (or env `DMESG_AGENT_MEMORY_DB`; see `docs/MEMORY.md`) |
+| `--no-memory` | skip long-term memory recall in the analysis prompt |
 | `--host-id ID` | host identity for the case library (default: machine-id on live/SSH; hostname parsed from journalctl lines for `--file`; the file name is a warned last resort) |
 | `--kmatch-threshold F` | similar-case recall threshold (default 0.65) |
 
@@ -659,12 +666,38 @@ the heap's best candidates. Repeated or `--loop` runs dedupe by source
 id/fingerprint, so coverage and compact fix pointers accumulate.
 
 The same catalog runs on a schedule in GitHub Actions
-(`.github/workflows/known-issues.yml`). Each scheduled run starts from a fresh
-store and uploads the result as a workflow artifact; the workflow does not
-restore the previous artifact, so this is a repeatable index rebuild, not a
-persisted server-side corpus. Use it locally with `--known-issues-db`. CI has
-no LLM credentials, so its artifact carries the issue/fingerprint index; run
-`learn --extract` locally to fill root causes and compact fix pointers.
+(`.github/workflows/known-issues.yml`). Each run restores the previous store
+from the workflow cache and grows it incrementally (`--refresh-days 7` re-probes
+finished windows without discarding extracted data), then uploads the result as
+a workflow artifact; download it and use it with `--known-issues-db`. When the
+repository has a `MINIMAX_API_KEY` secret the scheduled run also LLM-extracts
+root causes and fix pointers (top candidates per run); without a key the
+artifact carries the issue/fingerprint index — run `learn --extract` locally to
+fill the rest. The run summary reports the extraction coverage percentage.
+
+## Long-term memory (plugin)
+
+`memory` is the safe half of "self-evolution": outcomes become **declarative
+priors**, not model-written code. Confirmed/fixed cases and extracted known
+issues are distilled into compact entries (fingerprint, subsystem/fault class,
+severity, root cause, provenance, confidence). Promoted entries are injected as
+non-evidence leads; the command whitelist and verbatim evidence check are
+unchanged.
+
+```bash
+dmesg-agent memory build                 # candidates from cases + known issues
+dmesg-agent memory stats
+dmesg-agent memory list --status promoted
+dmesg-agent memory promote --baseline base.json --candidate mem.json
+dmesg-agent memory demote                # rollback
+```
+
+Promotion is gated on a repeat-aware A/B: detection counts only if **every**
+run detected the case, evidence uses the worst run, and noise may rise by at
+most 0.1. Candidates stay inert on failure. `--no-memory` / `--memory-db PATH`
+control diagnosis-time recall. The Eval harness accepts `--memory-db` and
+`--memory-include-candidates`; `memory_*` metrics quantify the effect. Full
+design and limits: `docs/MEMORY.md`.
 
 ## Development
 

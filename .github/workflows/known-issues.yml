@@ -11,7 +11,7 @@ permissions:
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -21,31 +21,54 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install .
+      - name: Restore previous store
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/known-issues.db
+          key: known-issues-db-${{ github.run_id }}
+          restore-keys: known-issues-db-
       - name: Ingest catalog (lore + Bugzilla)
         env:
           DB: ${{ runner.temp }}/known-issues.db
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
         run: |
+          # Extraction runs only when a key is configured; without one the
+          # store still gains the issue/fingerprint index. --refresh-days 7
+          # re-probes finished items, so a restored store grows incrementally
+          # instead of being rebuilt from zero every week.
+          EXTRACT=()
+          if [ -n "${MINIMAX_API_KEY:-}" ]; then
+            EXTRACT=(--extract --max-extract 200 --provider minimax-cn)
+          fi
           dmesg-agent learn --auto --db "$DB" \
             --auto-max-mb 512 --limit 800 --refresh-days 7 \
-            || echo "warn: auto ingest had failures"
+            "${EXTRACT[@]}" || echo "warn: auto ingest had failures"
       - name: Summarize
         env:
           DB: ${{ runner.temp }}/known-issues.db
         run: |
           python - "$DB" <<'PY'
           import os
+          import sqlite3
           import sys
-          from dmesg_agent.knownissues import KnownIssueStore
-          store = KnownIssueStore(sys.argv[1])
-          stats = store.stats()
-          lines = ["## Known-issue ingest", f"Total: **{stats['total']}** issues"]
-          lines += [f"- {r['subsystem']}: {r['n']}" for r in stats["subsystems"]]
+          conn = sqlite3.connect(sys.argv[1])
+          total = conn.execute("SELECT COUNT(*) FROM known_issues").fetchone()[0]
+          extracted = conn.execute(
+              "SELECT COUNT(*) FROM known_issues WHERE root_cause <> ''").fetchone()[0]
+          subs = conn.execute(
+              "SELECT COALESCE(NULLIF(subsystem,''),'unclassified') AS s, COUNT(*) AS n "
+              "FROM known_issues GROUP BY s ORDER BY n DESC").fetchall()
+          lines = ["## Known-issue ingest",
+                   f"Total: **{total}** issues",
+                   f"Root cause extracted: **{extracted}** "
+                   f"({(100.0 * extracted / total) if total else 0:.0f}%)"]
+          lines += [f"- {s}: {n}" for s, n in subs]
           summary = "\n".join(lines)
           print(summary)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
               fh.write(summary + "\n")
-          store.close()
-          if stats["total"] == 0:
+          conn.close()
+          if total == 0:
               sys.exit("empty known-issue store")
           PY
       - name: Checkpoint WAL
@@ -59,6 +82,11 @@ jobs:
           conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
           conn.close()
           PY
+      - name: Save store for the next run
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/known-issues.db
+          key: known-issues-db-${{ github.run_id }}
       - name: Upload store
         uses: actions/upload-artifact@v4
         with:

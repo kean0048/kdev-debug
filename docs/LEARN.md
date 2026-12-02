@@ -289,20 +289,25 @@ dmesg-agent learn --redhat-all --redhat-html /path/to/saved   # 10.0–10.3
 
 ## Stage 5: scheduled ingestion
 
-`.github/workflows/known-issues.yml` runs weekly (and on demand): installs the
-package, runs the same catalog (`learn`, the default action) against lore and
-Bugzilla (512 MB budget), checkpoints the SQLite WAL, and uploads the store as
-the `known-issues-db` artifact. Download it and pass `--known-issues-db`;
-extraction stays local because it needs the configured LLM
-(`dmesg-agent learn --extract`).
+`.github/workflows/known-issues.yml` runs weekly (and on demand): restores the
+previous store from the workflow cache, runs the same catalog (`learn`, the
+default action) against lore and Bugzilla (512 MB budget, `--refresh-days 7`
+re-probes finished windows while keeping extracted data), checkpoints the
+SQLite WAL, saves the store back to the cache and uploads the
+`known-issues-db` artifact. Download it and pass `--known-issues-db`. When the
+repository has a `MINIMAX_API_KEY` secret, the scheduled run additionally
+LLM-extracts root causes and fix pointers for the top-scoring candidates
+(`--extract --max-extract 200 --provider minimax-cn`); without a key,
+extraction stays local (`dmesg-agent learn --extract`). The run summary reports
+extraction coverage (`root_cause <> ''` / total).
 
 ## Still open
 
 - **lore full-archive adapter**: `git clone https://lore.kernel.org/all/` plus
   incremental `git pull`, instead of per-query downloads.
-- **CI extraction**: the scheduled workflow has no LLM credentials, so it
-  ingests issues/fingerprints only; fixes are extracted by a local
-  `learn --extract` (or a future secret-backed workflow step).
+- **CI extraction coverage**: the secret-backed step extracts top candidates
+  per run; reaching every record takes several scheduled runs (or a bigger
+  `--max-extract`). The summary's coverage percentage is the progress signal.
 - **SQLite FTS** if the store grows past a few tens of thousands of records
   (`search()` currently scans the compact table).
 - **Multi-label ranking**: a reply quoting an unrelated signature can still

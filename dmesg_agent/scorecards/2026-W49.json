@@ -2,7 +2,7 @@
   "week": "2026-W49",
   "date": "2026-12-02",
   "version": "0.6.0",
-  "git_head": "212d7c1",
+  "git_head": "f9c28ec",
   "rubric_version": 1,
   "scoring_start": "2026-W48",
   "weights": {
@@ -14,9 +14,9 @@
     "version": "0.6.0",
     "week": "2026-W49",
     "date": "2026-12-02",
-    "git_head": "212d7c1",
-    "modules": 60,
-    "module_loc": 10145,
+    "git_head": "f9c28ec",
+    "modules": 63,
+    "module_loc": 10813,
     "largest_module": "dmesg_agent/plugins/learn.py",
     "largest_module_lines": 1049,
     "docstring_fraction": 0.98,
@@ -53,7 +53,7 @@
           "item": "modularity (module count)",
           "points": 1.5,
           "max": 1.5,
-          "evidence": "60 modules, 10145 lines"
+          "evidence": "63 modules, 10813 lines"
         },
         {
           "item": "largest module stays reviewable",
@@ -65,7 +65,7 @@
           "item": "test-file density",
           "points": 1.0,
           "max": 1.0,
-          "evidence": "39 test files / 60 modules"
+          "evidence": "39 test files / 63 modules"
         },
         {
           "item": "test functions",
@@ -106,7 +106,7 @@
       ]
     },
     "accuracy": {
-      "score": 9.69,
+      "score": 9.64,
       "max": 10.0,
       "items": [
         {
@@ -129,9 +129,9 @@
         },
         {
           "item": "live-model accuracy",
-          "points": 3.69,
+          "points": 3.64,
           "max": 4.0,
-          "evidence": "detect_all 21/26 over 3 runs / worst-run evidence 0.962 / dismissal 1.0"
+          "evidence": "detect_all 20/26 over 3 runs / worst-run evidence 0.962 / dismissal 1.0"
         }
       ]
     },
@@ -149,7 +149,7 @@
           "item": "code growth",
           "points": 2.0,
           "max": 2.0,
-          "evidence": "15116 insertions across 149 file(s)"
+          "evidence": "15480 insertions across 151 file(s)"
         },
         {
           "item": "test growth",
@@ -172,27 +172,27 @@
       ]
     }
   },
-  "overall": 9.9,
+  "overall": 9.8,
   "grade": "A",
   "eval": {
     "mode": "live",
     "ran": true,
     "metrics": {
       "cases": 26.0,
-      "detected": 23.0,
-      "partial": 2.667,
+      "detected": 22.333,
+      "partial": 3.333,
       "missed": 0.333,
-      "detected_rate": 0.885,
-      "partial_rate": 0.103,
+      "detected_rate": 0.859,
+      "partial_rate": 0.128,
       "missed_rate": 0.013,
       "detect_rate": 0.987,
       "evidence_rate": 0.987,
       "dismissal_rate": 1.0,
-      "dismissed_as_benign": 0.0,
+      "dismissed_as_benign": 0.333,
       "kb_cases_with_matches": 0.0,
       "kb_usage_entries": 0.0,
       "kb_usage_applied": 0.0,
-      "noise_rate": 1.093
+      "noise_rate": 1.103
     },
     "cases": null
   },
@@ -200,6 +200,8 @@
     "base": "50b09d2 (previous scorecard 2026-W48)",
     "commits_count": 20,
     "commits": [
+      "f9c28ec ci(release): wire PyPI Trusted Publishing behind a repo variable",
+      "f7c2387 scorecard: 2026-W49 (9.9/10) from three repeated live runs",
       "212d7c1 fix(scorecard): score repeated live runs conservatively",
       "f537576 test(eval): make live measurements reproducible; add quality gates",
       "b3d1e18 chore: ignore local report artifacts and ad-hoc test data",
@@ -217,16 +219,14 @@
       "2fd30e8 fix(learn): keep auto distillation on-topic",
       "076b4a9 feat(learn): name the distillation pass and add distill command",
       "07ab48e feat(known-issues): project weights and versioned RHEL docs",
-      "e7613d2 feat(known-issues): configurable match weights, top-10 recall, lazy extraction",
-      "ecab788 feat(learn): score candidates and keep a top-K extraction heap",
-      "146798e feat(learn): spend the extraction cap on a globally sorted queue"
+      "e7613d2 feat(known-issues): configurable match weights, top-10 recall, lazy extraction"
     ],
-    "files_changed": 149,
-    "insertions": 15116,
+    "files_changed": 151,
+    "insertions": 15480,
     "test_delta": 308,
     "eval_case_delta": 21,
     "tests_pass": true
   },
-  "note": "v0.6.0 P0/P1: conservative card from 3 repeated live runs (26 cases, local Qwen thinking off, temperature 0). A case counts as detected only if all runs detected it; worst-run evidence is used. Archive: evals/results/2026-W49-local-live.json. MiniMax live rerun still pending (no key in the automation shell).",
-  "recorded_at": "2026-12-02T13:18:25Z"
+  "note": "W49 MiniMax live",
+  "recorded_at": "2026-12-02T14:50:08Z"
 }

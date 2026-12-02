@@ -197,6 +197,39 @@ def test_repeat_rejects_zero():
         assert e.code == 2
 
 
+def test_memory_db_injects_recall(tmp_path, capsys):
+    from dmesg_agent import knowledge, memory
+    from evals.run_eval import main
+    case = CASES / "nvme-io-error"
+    lines = (case / "log.txt").read_text().splitlines()
+    quote = next(line for line in lines if "nvme" in line.lower())
+    case_db = tmp_path / "knowledge.db"
+    result = {"summary": "nvme", "findings": [{
+        "title": "NVMe controller timeout", "subsystem": "storage",
+        "severity": "high", "root_cause_hypothesis": "queue timeout",
+        "evidence": [{"line": lines.index(quote) + 1, "quote": quote}],
+        "next_steps": ["update firmware"]}],
+        "inconclusive_concerns": [], "dismissed_concerns": []}
+    knowledge.record_run(case_db, "h1", result)
+    conn = knowledge._connect(case_db)  # noqa: SLF001
+    conn.execute("UPDATE cases SET status='confirmed'")
+    conn.commit()
+    conn.close()
+    mem_db = tmp_path / "memory.db"
+    assert memory.build_from_cases(mem_db, case_db) == 1
+    # candidates are inert unless the eval explicitly includes them
+    assert main(["--only", "nvme-io-error", "--memory-db", str(mem_db),
+                 "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["metrics"]["memory_cases_with_matches"] == 0
+    assert main(["--only", "nvme-io-error", "--memory-db", str(mem_db),
+                 "--memory-include-candidates", "--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert data["metrics"]["memory_cases_with_matches"] == 1
+    assert data["metrics"]["memory_entries"] >= 1
+    assert data["cases"]["nvme-io-error"]["memory_matches"] >= 1
+
+
 def test_knowledge_db_injects_recall(tmp_path, capsys):
     from evals.make_kb_fixture import build
     from evals.run_eval import main

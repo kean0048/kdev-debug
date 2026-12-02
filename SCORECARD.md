@@ -4,19 +4,19 @@ Scoring starts with 2026-W48. Each week a maintainer records one card with `dmes
 
 | Week | Version | Overall | Architecture | Accuracy | Improvement | Grade |
 |---|---|---|---|---|---|---|
-| 2026-W49 | 0.6.0 | 9.9 | 10.0 | 9.69 | 10.0 | A |
+| 2026-W49 | 0.6.0 | 9.8 | 10.0 | 9.64 | 10.0 | A |
 | 2026-W48 | 0.5.0 | 7.0 | 10.0 | 5.0 | 6.5 | C |
 
-## 2026-W49 — 9.9/10 (A)
+## 2026-W49 — 9.8/10 (A)
 
-Recorded 2026-12-02 · version 0.6.0 · head 212d7c1 · eval mode live
-Note: v0.6.0 P0/P1: conservative card from 3 repeated live runs (26 cases, local Qwen thinking off, temperature 0). A case counts as detected only if all runs detected it; worst-run evidence is used. Archive: evals/results/2026-W49-local-live.json. MiniMax live rerun still pending (no key in the automation shell).
+Recorded 2026-12-02 · version 0.6.0 · head f9c28ec · eval mode live
+Note: W49 MiniMax live
 
 ### Architecture — 10.0/10
 
-- modularity (module count): 1.5/1.5 — 60 modules, 10145 lines
+- modularity (module count): 1.5/1.5 — 63 modules, 10813 lines
 - largest module stays reviewable: 1.0/1.0 — dmesg_agent/plugins/learn.py = 1049 lines (cap 1200)
-- test-file density: 1.0/1.0 — 39 test files / 60 modules
+- test-file density: 1.0/1.0 — 39 test files / 63 modules
 - test functions: 1.5/1.5 — 429 test functions (full credit at 60)
 - docs: 1.0/1.0 — README=True, invariant docs (CLAUDE.md Architecture)=True
 - module docstrings: 0.5/0.5 — 98% of modules documented
@@ -24,23 +24,25 @@ Note: v0.6.0 P0/P1: conservative card from 3 repeated live runs (26 cases, local
 - dependency hygiene: 1.0/1.0 — 1 runtime dependencies
 - future annotations: 1.0/1.0 — 95% of modules
 
-### Accuracy — 9.69/10
+### Accuracy — 9.64/10
 
 - eval category coverage: 3.0/3.0 — 12 categories: disk-space, firmware, gpu, hardware, locking, memory, network, security, service, storage, thermal, usb
 - eval case count: 2.0/2.0 — 26 known-answer cases (full credit at 10)
 - harness integrity: 1.0/1.0 — offline harness produced parseable metrics
-- live-model accuracy: 3.69/4.0 — detect_all 21/26 over 3 runs / worst-run evidence 0.962 / dismissal 1.0
+- live-model accuracy: 3.64/4.0 — detect_all 20/26 over 3 runs / worst-run evidence 0.962 / dismissal 1.0
 
 ### Improvement — 10.0/10
 
 - commits since baseline: 3.0/3.0 — 20 commit(s) since 50b09d2 (previous scorecard 2026-W48)
-- code growth: 2.0/2.0 — 15116 insertions across 149 file(s)
+- code growth: 2.0/2.0 — 15480 insertions across 151 file(s)
 - test growth: 2.0/2.0 — +308 test functions
 - eval-case growth: 1.5/1.5 — +21 eval cases
 - tests pass: 1.5/1.5 — pytest passed
 
 Improvement evidence (commits since baseline):
 
+- `f9c28ec ci(release): wire PyPI Trusted Publishing behind a repo variable`
+- `f7c2387 scorecard: 2026-W49 (9.9/10) from three repeated live runs`
 - `212d7c1 fix(scorecard): score repeated live runs conservatively`
 - `f537576 test(eval): make live measurements reproducible; add quality gates`
 - `b3d1e18 chore: ignore local report artifacts and ad-hoc test data`
@@ -51,8 +53,6 @@ Improvement evidence (commits since baseline):
 - `d5bf566 fix(check): verify a real chat completion, not just model listing`
 - `bb4c010 feat(llm): MiniMax provider presets and honest endpoint checks`
 - `2e71225 feat(diagnosis): enforce triage-signal coverage, bound lazy extraction`
-- `f608008 perf(known-issues): halve classify cost, trim search parse overhead`
-- `153231d fix(learn): inflate gzipped lore streams while downloading`
 
 ## 2026-W48 — 7.0/10 (C)
 

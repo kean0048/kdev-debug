@@ -3,6 +3,33 @@
 All notable changes to dmesg-agent. Versioning follows the single source in
 `dmesg_agent/__init__.py:__version__`; a release tags that commit `vX.Y.Z`.
 
+## [Unreleased]
+
+### Fixed
+
+- Severity policy now pins the floor for watchdog lockups / RCU stalls / stuck
+  spin loops (high minimum — the core is unresponsive during the event) and
+  forbids dismissing a per-process crash (`traps:`, segfault, GPF naming a
+  process, "Core dumped") as benign or folding it into a "system-wide kernel
+  fault". Both failure modes were measured live across two models and three
+  repeats (core-dump dismissed once; lockup/RCU severity dropped twice).
+
+### Added
+
+- Declarative long-term memory (`memory.py`, `dmesg-agent memory`, `--memory-db`
+  / `--no-memory`): confirmed/fixed cases and extracted known issues become
+  compact, provenance-tagged priors — never executable code. Candidates are
+  inert until an A/B gate (all-run detection, worst-run evidence, bounded
+  noise) promotes them; `demote` rolls back. `context_memory` injects promoted
+  matches as non-evidence leads and the report shows the recall trace.
+- Eval A/B: `--memory-db` / `--memory-include-candidates` and `memory_*`
+  metrics.
+- `docs/MEMORY.md` documents the loop, schema, safety boundary and limits.
+- Scheduled known-issue ingestion is now incremental: the previous store is
+  restored from the workflow cache and saved back each run, and root-cause
+  extraction runs automatically when a `MINIMAX_API_KEY` repository secret is
+  configured. The run summary reports extraction coverage.
+
 ## [0.6.0] — 2026-12-02
 
 ### Measured

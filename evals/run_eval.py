@@ -64,6 +64,7 @@ from dmesg_agent.collectors.base import RawBundle  # noqa: E402
 from dmesg_agent.config import load_config  # noqa: E402
 from dmesg_agent.knownissues import classify_text  # noqa: E402
 from dmesg_agent.llm import Client, LLMError  # noqa: E402
+from dmesg_agent.memory import recall as recall_memory  # noqa: E402
 from dmesg_agent.prompts import render_known_issues  # noqa: E402
 from dmesg_agent.triage import COVERAGE_SIGNALS, find_blocks, render_blocks  # noqa: E402
 from dmesg_agent.verify import verify_result  # noqa: E402
@@ -257,7 +258,9 @@ def _kb_context(store, lines: list[str], spans: list[tuple[int, int, str]]
 
 
 def run_case(case_dir: Path, client, triage: bool = True,
-             dump_dir: Path | None = None, kb_store=None) -> dict:
+             dump_dir: Path | None = None, kb_store=None,
+             memory_db: Path | None = None,
+             memory_include_candidates: bool = False) -> dict:
     log_text = (case_dir / "log.txt").read_text()
     expect = json.loads((case_dir / "expected.json").read_text())
     lines = log_text.splitlines()
@@ -283,8 +286,20 @@ def run_case(case_dir: Path, client, triage: bool = True,
             print(f"warning: {case_dir.name}: knowledge recall failed ({e})",
                   file=sys.stderr)
 
+    mem_text, mem_matches = ("", 0)
+    if memory_db is not None:
+        try:
+            mem_text, mem_hits = recall_memory(
+                memory_db, lines, spans,
+                include_candidates=memory_include_candidates)
+            mem_matches = len(mem_hits)
+        except Exception as e:  # memory recall must not break the benchmark
+            print(f"warning: {case_dir.name}: memory recall failed ({e})",
+                  file=sys.stderr)
+
     def _finish(row: dict, result=None) -> dict:
         row.setdefault("kb_matches", kb_matches)
+        row.setdefault("memory_matches", mem_matches)
         usage = [u for u in ((result or {}).get("known_issue_usage") or [])
                  if isinstance(u, dict)]
         row.setdefault("kb_usage", len(usage))
@@ -306,7 +321,8 @@ def run_case(case_dir: Path, client, triage: bool = True,
         # the benchmark must not measure a stricter pipeline than users get.
         result, raw = run_analysis(client, bundle, blocks_text, "", lines,
                                    retries=1, required_signals=required_signals,
-                                   known_issues_text=kb_text)
+                                   known_issues_text=kb_text,
+                                   memory_text=mem_text)
     except LLMError as e:
         # one transient endpoint failure must not abort the whole benchmark
         return _finish({"status": "MISSED", "severity_ok": False, "evidence_ok": False,
@@ -345,6 +361,9 @@ def aggregate(rows: dict[str, dict]) -> dict:
                                      if r.get("kb_matches")),
         "kb_usage_entries": sum(r.get("kb_usage", 0) for r in rows.values()),
         "kb_usage_applied": sum(r.get("kb_applied", 0) for r in rows.values()),
+        "memory_cases_with_matches": sum(1 for r in rows.values()
+                                         if r.get("memory_matches")),
+        "memory_entries": sum(r.get("memory_matches", 0) for r in rows.values()),
         "noise_rate": round(emitted / expected_total, 2),
     }
 
@@ -432,6 +451,11 @@ def main(argv=None) -> int:
     ap.add_argument("--knowledge-db", metavar="PATH",
                     help="A/B: recall known issues from this store into each "
                          "case's prompt (kb_usage_* metrics quantify the effect)")
+    ap.add_argument("--memory-db", metavar="PATH",
+                    help="A/B: recall promoted declarative memory into each case's "
+                         "prompt (memory_* metrics quantify the effect)")
+    ap.add_argument("--memory-include-candidates", action="store_true",
+                    help="A/B: also recall candidate entries (pre-promotion trial)")
     args = ap.parse_args(argv)
     if args.repeat < 1:
         ap.error("--repeat must be >= 1")
@@ -469,6 +493,10 @@ def main(argv=None) -> int:
     if args.knowledge_db:
         from dmesg_agent.knownissues import KnownIssueStore
         kb_store = KnownIssueStore(args.knowledge_db)
+    memory_db = Path(args.memory_db) if args.memory_db else None
+    metadata["memory_db"] = str(memory_db) if memory_db else ""
+    metadata["memory_include_candidates"] = bool(args.memory_include_candidates)
+    metadata["knowledge_db"] = str(args.knowledge_db or "")
 
     def make_client(case):
         if args.live:
@@ -487,7 +515,9 @@ def main(argv=None) -> int:
         dump_dir = dump_root
         if dump_root is not None and args.repeat > 1:
             dump_dir = dump_root / f"run{run_idx + 1}"
-        row = run_case(case, make_client(case), dump_dir=dump_dir, kb_store=kb_store)
+        row = run_case(case, make_client(case), dump_dir=dump_dir,
+                       kb_store=kb_store, memory_db=memory_db,
+                       memory_include_candidates=args.memory_include_candidates)
         print(f"{prefix} {case.name}: {row['status']} "
               f"({time.monotonic() - started_one:.0f}s) — {row.get('detail', '')[:90]}",
               file=sys.stderr, flush=True)
@@ -504,8 +534,10 @@ def main(argv=None) -> int:
     stability = _stability(runs) if len(runs) > 1 else None
     ab_metrics = None
     if args.ab:
-        ab_rows = {case.name: run_case(case, make_client(case), triage=False,
-                                       kb_store=kb_store)
+        ab_rows = {case.name: run_case(
+            case, make_client(case), triage=False, kb_store=kb_store,
+            memory_db=memory_db,
+            memory_include_candidates=args.memory_include_candidates)
                    for case in cases}
         ab_metrics = aggregate(ab_rows)
     if kb_store is not None:

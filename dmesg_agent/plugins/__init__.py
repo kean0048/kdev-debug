@@ -72,6 +72,9 @@ class RunContext:
     known_issues_text: str = ""
     known_issues: list[dict] = field(default_factory=list)
     known_issues_meta: dict = field(default_factory=dict)
+    memory_text: str = ""
+    memory_matches: list[dict] = field(default_factory=list)
+    memory_meta: dict = field(default_factory=dict)
     facts: list[dict] = field(default_factory=list)
     facts_text: str = ""
 

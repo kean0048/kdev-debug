@@ -331,6 +331,7 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
         out.append("")
 
     _known_issues_appendix(out, result)
+    _memory_appendix(out, result)
 
     if changes_text:
         out.append("## Appendix: system changes around the fault\n")
@@ -474,6 +475,42 @@ def _known_issues_appendix(out: list[str], result: dict) -> None:
             f"| {m.get('id', '?')} | {klass} | {_esc(_short(m.get('title', ''), 90))} "
             f"| {record} | {_esc(_short(m.get('match', ''), 80))} "
             f"| {_esc(m.get('block', ''))} | {model} | {ref} |")
+    out.append("")
+
+
+def _memory_appendix(out: list[str], result: dict) -> None:
+    """Show whether declarative memory was consulted (including zero matches)."""
+    mem = result.get("memory")
+    if not isinstance(mem, dict) or mem.get("status") == "disabled":
+        return
+    status = str(mem.get("status", ""))
+    out.append("## Appendix: long-term memory recall\n")
+    out.append("> Prior confirmed outcomes / extracted known issues — context only. "
+               "Every evidence quote still comes from this host.\n")
+    if status == "no-store":
+        out.append(f"- Store: `{_esc(mem.get('store', '?'))}` (not found) — run "
+                   "`dmesg-agent memory build` to seed it.\n")
+        return
+    if status == "error":
+        out.append(f"- Recall failed: {_esc(mem.get('error', '?'))}.\n")
+        return
+    if status != "matched":
+        out.append("- **0 matches** for the selected log segments; memory did not "
+                   "influence this diagnosis.\n")
+        return
+    matches = [m for m in (mem.get("matches") or []) if isinstance(m, dict)]
+    out.append(f"- **{len(matches)} match(es)** injected as non-evidence context.")
+    out.append("")
+    out.append("| # | Class | Title | Seen | Confidence | Why it matched |")
+    out.append("|---|---|---|---|---|---|")
+    for m in matches:
+        klass = (f"{_esc(m.get('subsystem') or '?')}/"
+                 f"{_esc(m.get('fault_class') or '?')}")
+        out.append(f"| {m.get('id', '?')} | {klass} | "
+                   f"{_esc(_short(m.get('title', ''), 90))} | "
+                   f"x{m.get('observations', 0)} | "
+                   f"{float(m.get('confidence', 0)):.2f} | "
+                   f"{_esc(_short(m.get('match', ''), 80))} |")
     out.append("")
 
 
