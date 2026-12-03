@@ -20,6 +20,13 @@ def test_severity_policy_pins_stalls_and_process_crashes():
     assert "Core dumped" in SYSTEM_PROMPT
 
 
+def test_ecc_routing_distinguishes_device_from_resource():
+    # measured live drift: EDAC CE findings flip between hardware and memory;
+    # the failing DIMM is hardware, "memory" is reserved for resource states
+    assert "failing DIMM" in SYSTEM_PROMPT
+    assert "OOM kills, page allocation failures" in SYSTEM_PROMPT
+
+
 def test_verdict_prompt_shares_the_severity_floor():
     # deep verification must not undo the analysis-stage severity policy
     assert "at least high" in VERDICT_SYSTEM
