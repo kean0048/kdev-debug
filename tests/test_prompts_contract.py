@@ -18,6 +18,7 @@ def test_severity_policy_pins_stalls_and_process_crashes():
     assert "high at minimum" in SYSTEM_PROMPT
     assert "never benign" in SYSTEM_PROMPT
     assert "Core dumped" in SYSTEM_PROMPT
+    assert "OOM \"Killed process\"" in SYSTEM_PROMPT or 'OOM "Killed process"' in SYSTEM_PROMPT
 
 
 def test_critical_requires_uncontained_event():
