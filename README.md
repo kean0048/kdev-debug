@@ -316,12 +316,14 @@ Every confirmed finding is reduced to a **structural fingerprint** built from it
 
 ```bash
 dmesg-agent cases list                  # id, status, occurrences, last seen, title
-dmesg-agent cases show 3                # fingerprint core + recent occurrences
-dmesg-agent cases confirm 3             # eligible for the future fast path
+dmesg-agent cases show 3                # fingerprint core + recent occurrences + promotion provenance
+dmesg-agent cases confirm 3             # manual promotion to confirmed
 dmesg-agent cases fixed 3               # a recurrence reopens it (regression flag)
 ```
 
-Matching is two-tier: an **exact** fingerprint match (same fault on the same host) versus a **similar** case recalled by token-set Jaccard ≥ `--kmatch-threshold` (0.65). Recording stays in shadow mode — it never silently changes a conclusion.
+Matching is two-tier: an **exact** fingerprint match (same fault on the same host) versus a **similar** case recalled by token-set Jaccard ≥ `--kmatch-threshold` (0.65). Recording stays in shadow mode — it never changes *this* run's conclusions.
+
+**Automatic promotion**: a candidate whose finding recurs in ≥2 independent runs with **every evidence quote verified verbatim in each** becomes `confirmed` by itself (provenance `auto:N runs, evidence 100%`, shown in `cases show`). A `fixed` case that recurs reopens as a candidate and must earn promotion again — one flaky reappearance cannot re-arm the fast path. Tune with `--auto-confirm-runs N` or disable with `--no-auto-confirm`.
 
 **Fast path**: before the first LLM pass the raw suspicious log is fingerprinted and compared against the host's **confirmed** cases (evidence-kind only, containment ≥ 0.7 with ≥5 shared tokens). On a hit the stored case is injected into the prompt with an instruction to judge only the delta, and deep collection is skipped (one analysis pass still runs so every evidence quote remains verifiable against the current log). The report shows a `fast path · case #N` chip.
 
@@ -735,6 +737,6 @@ CI runs on every push/PR (ruff, mypy, pytest with an 82% line-coverage gate on P
 - `--file` offline mode has no executor: no scan/prefetch/deep verification — only the proactive scan, vmcore, drgn probe and cross-boot require a live or SSH target
 - vmcore analysis needs the crash utility + a matching vmlinux on hand; the agent never fetches debuginfo itself
 - the proactive scan is a fixed whitelist snapshot, not continuous monitoring; multi-turn follow-up Q&A is not implemented
-- the case library records every finding as a candidate; recording itself is still shadow mode (it annotates findings with recurrence data but never changes a conclusion). The confirmed-case fast path runs only when a case has been promoted to `confirmed` with `dmesg-agent cases confirm`; with no confirmed cases it stays dormant. Matching is per host.
+- the case library records every finding as a candidate; recording itself is still shadow mode (it annotates findings with recurrence data but never changes a conclusion). A case becomes `confirmed` manually (`cases confirm`) or automatically once it recurs in ≥2 runs with 100% verbatim-verified evidence — that arms the fast path and declarative memory for the *next* run. With no confirmed cases the fast path stays dormant. Matching is per host.
 - the weekly score is a maintainer-recorded artifact; without `--live` the accuracy dimension reflects only the offline harness (the missing live accuracy is shown explicitly in the basis)
 - small local models occasionally quote a line number off by 1; verify already auto-corrects and flags it

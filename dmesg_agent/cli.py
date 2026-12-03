@@ -96,6 +96,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="correlate error-level kernel logs of the previous N boots (recurrence check)")
     p.add_argument("--no-knowledge", action="store_true",
                    help="do not record this run into the per-host case library")
+    p.add_argument("--no-auto-confirm", action="store_true",
+                   help="do not auto-promote candidates that recur with fully "
+                        "verified evidence to 'confirmed' (manual `cases confirm` only)")
+    p.add_argument("--auto-confirm-runs", type=int, default=2, metavar="N",
+                   help="independent runs with 100%% verified evidence needed to "
+                        "auto-confirm a case (default 2)")
     p.add_argument("--knowledge-db", metavar="PATH",
                    help="case-library SQLite path (default: $XDG_DATA_HOME/dmesg-agent/knowledge.db, "
                         "or DMESG_AGENT_KNOWLEDGE_DB)")

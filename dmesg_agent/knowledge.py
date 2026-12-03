@@ -214,6 +214,8 @@ CREATE TABLE IF NOT EXISTS cases (
   last_seen TEXT NOT NULL,
   kernel TEXT NOT NULL DEFAULT '',
   occurrences INTEGER NOT NULL DEFAULT 0,
+  promoted_via TEXT NOT NULL DEFAULT '',
+  status_changed_at TEXT NOT NULL DEFAULT '',
   UNIQUE(scope_host, fp_kind, fingerprint)
 );
 CREATE TABLE IF NOT EXISTS occurrences (
@@ -225,6 +227,7 @@ CREATE TABLE IF NOT EXISTS occurrences (
   tier TEXT NOT NULL,
   score REAL NOT NULL DEFAULT 1.0,
   evidence_json TEXT NOT NULL DEFAULT '[]',
+  evidence_pass INTEGER,
   UNIQUE(case_id, run_uuid)
 );
 CREATE TABLE IF NOT EXISTS runs (
@@ -264,6 +267,7 @@ def _connect(path: Path) -> sqlite3.Connection:
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA foreign_keys=ON")
     conn.executescript(_SCHEMA)
+    _migrate(conn)
     try:
         os.chmod(path, 0o600)
     except OSError:
@@ -271,18 +275,50 @@ def _connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after the first release of the case library."""
+    case_cols = {r[1] for r in conn.execute("PRAGMA table_info(cases)")}
+    for name, ddl in (("promoted_via", "TEXT NOT NULL DEFAULT ''"),
+                      ("status_changed_at", "TEXT NOT NULL DEFAULT ''")):
+        if name not in case_cols:
+            conn.execute(f"ALTER TABLE cases ADD COLUMN {name} {ddl}")
+    occ_cols = {r[1] for r in conn.execute("PRAGMA table_info(occurrences)")}
+    if "evidence_pass" not in occ_cols:
+        conn.execute("ALTER TABLE occurrences ADD COLUMN evidence_pass INTEGER")
+    conn.commit()
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _evidence_pass(finding: dict) -> int | None:
+    """Did EVERY evidence quote of this finding verify verbatim?
+
+    Returns None when the finding carries no evidence entries (nothing was
+    verifiable) — such findings can never be auto-confirmed.
+    """
+    evs = [e for e in (finding.get("evidence") or []) if isinstance(e, dict)]
+    if not evs:
+        return None
+    return 1 if all(e.get("verified") for e in evs) else 0
+
+
 def record_run(db_path, host: str, result: dict, *, kernel: str = "", source: str = "",
                now: str | None = None, fuzzy_threshold: float = DEFAULT_FUZZY,
-               verified: tuple[int, int] = (0, 0), run_uuid: str | None = None) -> dict:
+               verified: tuple[int, int] = (0, 0), run_uuid: str | None = None,
+               auto_confirm: bool = True, min_runs: int = 2) -> dict:
     """Upsert every finding into the case library (shadow mode).
 
     Mutates each finding with ``f["recurrence"]`` (kept compatible with the
     previous tracker) and ``f["case"]``. Returns a summary dict meant for
     ``result["knowledge"]`` and the Markdown report.
+
+    Recording never changes *this* run's conclusions. It does feed the
+    promotion pipeline: a candidate that recurs in ``min_runs`` independent
+    runs with every evidence quote verified verbatim in each becomes
+    ``confirmed`` automatically (unless ``auto_confirm=False``), which arms
+    the fast path and the declarative memory for the NEXT run.
     """
     ts = now or _now()
     run_uuid = run_uuid or uuid.uuid4().hex
@@ -306,7 +342,8 @@ def record_run(db_path, host: str, result: dict, *, kernel: str = "", source: st
                 _annotate(f, info)
                 continue
             info, created = _match_or_create(
-                conn, host, fp, f, ts, kernel, run_uuid, fuzzy_threshold)
+                conn, host, fp, f, ts, kernel, run_uuid, fuzzy_threshold,
+                evidence_pass=_evidence_pass(f))
             if created:
                 new_cases += 1
             info.update(finding_index=idx, title=str(f.get("title", "")))
@@ -321,6 +358,8 @@ def record_run(db_path, host: str, result: dict, *, kernel: str = "", source: st
             (run_uuid, ts, host, kernel, source, str(result.get("summary", ""))[:4000],
              len(findings), int(verified[0]), int(verified[1])))
         _prune(conn, host)
+        auto_promoted = (_auto_promote(conn, ts, max(1, min_runs))
+                         if auto_confirm else [])
         conn.commit()
     except sqlite3.Error as e:
         raise KnowledgeError(f"knowledge base update failed: {e}") from e
@@ -336,6 +375,7 @@ def record_run(db_path, host: str, result: dict, *, kernel: str = "", source: st
         "new_cases": new_cases,
         "recurrences": sum(1 for m in matches
                            if m["tier"] in ("exact", "merged") and m["occurrences"] >= 2),
+        "auto_promoted": auto_promoted,
         "diff": diff,
     }
 
@@ -508,9 +548,40 @@ def _run_diff(conn: sqlite3.Connection, prev_uuid: str | None,
             "ongoing": rows(current & previous)}
 
 
+def _auto_promote(conn: sqlite3.Connection, ts: str, min_runs: int) -> list[int]:
+    """Promote candidates earned by repetition with flawless verification.
+
+    A candidate becomes confirmed when it appeared in at least ``min_runs``
+    independent runs since its last status change and EVERY occurrence in that
+    window had all its evidence quotes verified verbatim. This is the only
+    automatic status transition in the library; it never touches the current
+    run's conclusions, it arms the fast path / memory for the next run.
+    """
+    promoted: list[int] = []
+    rows = conn.execute(
+        "SELECT id, first_seen, status_changed_at FROM cases "
+        "WHERE status='candidate'").fetchall()
+    for r in rows:
+        since = r["status_changed_at"] or r["first_seen"] or ""
+        occ = conn.execute(
+            "SELECT run_uuid, evidence_pass FROM occurrences WHERE case_id=? AND ts>=?",
+            (r["id"], since)).fetchall()
+        runs = {o["run_uuid"] for o in occ}
+        if len(runs) < min_runs:
+            continue
+        if not occ or not all(o["evidence_pass"] == 1 for o in occ):
+            continue
+        conn.execute(
+            "UPDATE cases SET status='confirmed', promoted_via=?, status_changed_at=? "
+            "WHERE id=?",
+            (f"auto:{len(runs)} runs, evidence 100%", ts, r["id"]))
+        promoted.append(r["id"])
+    return promoted
+
+
 def _match_or_create(conn: sqlite3.Connection, host: str, fp: Fingerprint, finding: dict,
-                     ts: str, kernel: str, run_uuid: str,
-                     fuzzy_threshold: float) -> tuple[dict, bool]:
+                     ts: str, kernel: str, run_uuid: str, fuzzy_threshold: float,
+                     evidence_pass: int | None = None) -> tuple[dict, bool]:
     row = conn.execute(
         "SELECT * FROM cases WHERE scope_host=? AND fp_kind=? AND fingerprint=?",
         (host, fp.kind, fp.value)).fetchone()
@@ -532,12 +603,13 @@ def _match_or_create(conn: sqlite3.Connection, host: str, fp: Fingerprint, findi
             cur = conn.execute(
                 "INSERT INTO cases(scope_host, fp_kind, fingerprint, core_json, tokens_json, "
                 "title, subsystem, severity, status, root_cause, first_seen, last_seen, "
-                "kernel, occurrences) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+                "kernel, occurrences, status_changed_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)",
                 (host, fp.kind, fp.value, json.dumps(fp.core, ensure_ascii=False),
                  json.dumps(fp.tokens), str(finding.get("title", ""))[:300],
                  str(finding.get("subsystem", ""))[:120],
                  str(finding.get("severity", ""))[:20], "candidate",
-                 str(finding.get("root_cause_hypothesis", ""))[:2000], ts, ts, kernel))
+                 str(finding.get("root_cause_hypothesis", ""))[:2000], ts, ts, kernel, ts))
             row = conn.execute("SELECT * FROM cases WHERE id=?",
                                (cur.lastrowid,)).fetchone()
             created = True
@@ -545,16 +617,20 @@ def _match_or_create(conn: sqlite3.Connection, host: str, fp: Fingerprint, findi
             score = best[1] if best else 0.0
             similar_id = best[0] if best else None
     elif row["status"] == "fixed":
-        conn.execute("UPDATE cases SET status='candidate' WHERE id=?", (row["id"],))
+        # regression: reopen as a fresh candidate — the promotion window
+        # restarts, so one flaky reappearance cannot re-arm the fast path
+        conn.execute(
+            "UPDATE cases SET status='candidate', promoted_via='', "
+            "status_changed_at=? WHERE id=?", (ts, row["id"]))
         regression = True
 
     quotes = [str(ev.get("quote", "")) for ev in (finding.get("evidence") or [])
               if isinstance(ev, dict) and str(ev.get("quote", "")).strip()]
     cur = conn.execute(
         "INSERT OR IGNORE INTO occurrences(case_id, run_uuid, ts, kernel, tier, score, "
-        "evidence_json) VALUES(?,?,?,?,?,?,?)",
+        "evidence_json, evidence_pass) VALUES(?,?,?,?,?,?,?,?)",
         (row["id"], run_uuid, ts, kernel, tier, float(score),
-         json.dumps(quotes, ensure_ascii=False)))
+         json.dumps(quotes, ensure_ascii=False), evidence_pass))
     if cur.rowcount:
         conn.execute(
             "UPDATE cases SET occurrences=occurrences+1, last_seen=?, kernel=?, "
@@ -610,7 +686,9 @@ def _prune(conn: sqlite3.Connection, host: str) -> None:
 def _status_update(db_path: Path, case_id: int, status: str) -> int:
     conn = _connect(db_path)
     try:
-        cur = conn.execute("UPDATE cases SET status=? WHERE id=?", (status, case_id))
+        cur = conn.execute(
+            "UPDATE cases SET status=?, promoted_via=?, status_changed_at=? WHERE id=?",
+            (status, "manual" if status == "confirmed" else "", _now(), case_id))
         conn.commit()
         if cur.rowcount == 0:
             print(f"error: case #{case_id} not found", file=sys.stderr)
@@ -695,6 +773,8 @@ def cases_main(argv: list[str]) -> int:
         print(f"  subsystem:  {row['subsystem'] or '?'}   severity: {row['severity'] or '?'}")
         print(f"  occurrences:{row['occurrences']}  first: {row['first_seen']}  "
               f"last: {row['last_seen']}  kernel: {row['kernel'] or '?'}")
+        if row["promoted_via"]:
+            print(f"  promoted via: {row['promoted_via']}")
         print(f"  root cause: {row['root_cause'] or '(none)'}")
         print(f"  fingerprint({row['fp_kind']}): {row['fingerprint']}")
         print(f"  core: {json.dumps(json.loads(row['core_json']), ensure_ascii=False)}")

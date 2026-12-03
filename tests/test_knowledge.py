@@ -366,3 +366,101 @@ def test_loose_normalize_strips_both_timestamp_styles():
 def test_nvrm_error_code_enters_fingerprint():
     fp = evidence_fingerprint(["[1.0] NVRM: Out of memory [NV_ERR_NO_MEMORY] (0x51)"])
     assert "nv_err=no_memory" in fp.tokens
+
+
+# ------------------------------------------------ automatic promotion
+
+def _good_finding():
+    return _finding("ata link down", evidence=[
+        {"quote": "[ 1.0] ata6.01: exception Emask 0x0 SAct 0x0 SErr 0x400000 action 0x6 frozen",
+         "verified": True}])
+
+
+def test_auto_confirm_after_two_fully_verified_runs(tmp_path):
+    db = tmp_path / "kb.db"
+    f1 = _good_finding()
+    kb1 = _run(db, [f1])
+    assert kb1["auto_promoted"] == []
+    cid = f1["case"]["id"]
+    assert f1["case"]["status"] == "candidate"
+    kb2 = _run(db, [_good_finding()], now="2026-01-02T00:00:00")
+    assert kb2["auto_promoted"] == [cid]
+    row = _rows(db, "SELECT status, promoted_via FROM cases WHERE id=?", (cid,))[0]
+    assert row["status"] == "confirmed"
+    assert row["promoted_via"].startswith("auto:2 runs, evidence 100%")
+
+
+def test_auto_confirm_blocked_by_unverified_occurrence(tmp_path):
+    db = tmp_path / "kb.db"
+    f1 = _good_finding()
+    _run(db, [f1])
+    bad = _finding("ata link down", evidence=[{
+        "quote": "[ 2.0] ata6.01: exception Emask 0x0 SAct 0x0 SErr 0x400000 "
+                 "action 0x6 frozen", "verified": False}])
+    kb = _run(db, [bad], now="2026-01-02T00:00:00")
+    assert kb["auto_promoted"] == []
+    assert _rows(db, "SELECT status FROM cases")[0]["status"] == "candidate"
+
+
+def test_auto_confirm_requires_evidence(tmp_path):
+    db = tmp_path / "kb.db"
+    _run(db, [_finding("nvme timeout")])
+    kb = _run(db, [_finding("nvme timeout")], now="2026-01-02T00:00:00")
+    assert kb["auto_promoted"] == []
+    assert _rows(db, "SELECT status FROM cases")[0]["status"] == "candidate"
+
+
+def test_auto_confirm_can_be_disabled(tmp_path):
+    db = tmp_path / "kb.db"
+    _run(db, [_good_finding()])
+    kb = _run(db, [_good_finding()], now="2026-01-02T00:00:00", auto_confirm=False)
+    assert kb["auto_promoted"] == []
+    assert _rows(db, "SELECT status FROM cases")[0]["status"] == "candidate"
+
+
+def test_fixed_reopen_needs_two_new_runs(tmp_path):
+    db = tmp_path / "kb.db"
+    f = _good_finding()
+    _run(db, [f])
+    _run(db, [_good_finding()], now="2026-01-02T00:00:00")
+    cid = f["case"]["id"]
+    assert cases_main(["--db", str(db), "fixed", str(cid)]) == 0
+    assert cases_main(["--db", str(db), "confirm", str(cid)]) == 0  # ensure manual path
+    assert cases_main(["--db", str(db), "fixed", str(cid)]) == 0
+    _run(db, [_good_finding()], now="2026-01-03T00:00:00")  # regression reopens
+    row = _rows(db, "SELECT status, promoted_via FROM cases WHERE id=?", (cid,))[0]
+    assert row["status"] == "candidate" and row["promoted_via"] == ""
+    kb = _run(db, [_good_finding()], now="2026-01-04T00:00:00")
+    assert kb["auto_promoted"] == [cid]
+
+
+def test_manual_confirm_records_provenance(tmp_path):
+    db = tmp_path / "kb.db"
+    f = _good_finding()
+    _run(db, [f])
+    assert cases_main(["--db", str(db), "confirm", str(f["case"]["id"])]) == 0
+    row = _rows(db, "SELECT promoted_via FROM cases")[0]
+    assert row["promoted_via"] == "manual"
+
+
+def test_auto_confirmed_case_feeds_fast_path_and_memory(tmp_path):
+    from dmesg_agent import memory
+    db = tmp_path / "kb.db"
+    f = _good_finding()
+    _run(db, [f])
+    _run(db, [_good_finding()], now="2026-01-02T00:00:00")
+    hits = find_confirmed_case(db, "host1", ["ata6", "emask", "sact", "sexx", "frozen"],
+                               log_lines=["[ 3.0] ata6.01: exception Emask 0x0 SAct 0x0 "
+                                          "SErr 0x400000 action 0x6 frozen"])
+    assert hits and hits["case_id"] == f["case"]["id"]
+    mem = tmp_path / "mem.db"
+    assert memory.build_from_cases(mem, db) == 1
+
+
+def test_cases_show_lists_promotion_provenance(tmp_path, capsys):
+    db = tmp_path / "kb.db"
+    f = _good_finding()
+    _run(db, [f])
+    _run(db, [_good_finding()], now="2026-01-02T00:00:00")
+    assert cases_main(["--db", str(db), "show", str(f["case"]["id"])]) == 0
+    assert "promoted via: auto:" in capsys.readouterr().out

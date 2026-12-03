@@ -39,7 +39,10 @@ dmesg-agent memory build
 
 Only `confirmed`/`fixed` cases are used. `dismissed` cases are excluded: "known
 noise" is not a diagnosis prior. Existing promoted entries keep their status when
-rebuilt.
+rebuilt. On a live host the confirmed set grows by itself: a finding that recurs
+in ≥2 runs with every evidence quote verified verbatim is auto-promoted (see
+README "Automatic promotion"), so memory seeds accumulate from ordinary use
+without manual `cases confirm` bookkeeping.
 
 ## Recall
 

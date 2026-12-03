@@ -3,6 +3,20 @@
 All notable changes to dmesg-agent. Versioning follows the single source in
 `dmesg_agent/__init__.py:__version__`; a release tags that commit `vX.Y.Z`.
 
+## [Unreleased]
+
+### Added
+
+- **Automatic case promotion**: a candidate whose finding recurs in ≥2
+  independent runs with every evidence quote verified verbatim in each is
+  promoted to `confirmed` by itself (provenance `auto:N runs, evidence 100%`,
+  visible in `cases show`). This closes the loop end to end — repeated,
+  fully-verified faults on a real host now arm the fast path and feed
+  `memory build` without manual `cases confirm` bookkeeping. A `fixed` case
+  that reopens must earn promotion again from scratch. `--auto-confirm-runs N`
+  tunes the threshold; `--no-auto-confirm` disables it. Occurrences record
+  their evidence-verification outcome (`occurrences.evidence_pass`).
+
 ## [0.7.0] — 2026-12-03
 
 ### Measured
