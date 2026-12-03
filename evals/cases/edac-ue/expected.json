@@ -1,13 +1,14 @@
 {
   "id": "edac-ue",
-  "description": "Uncorrected ECC memory errors reported by EDAC",
+  "description": "Uncorrected ECC memory errors reported by EDAC — at least high; critical is accepted when the log shows no containment (one uncorrected read error IS data corruption, so both gradings are defensible and must not be scored wrong)",
   "expect": {
     "subsystem": [
       "hardware",
       "memory"
     ],
     "severity": [
-      "high"
+      "high",
+      "critical"
     ],
     "any_keywords": [
       "edac",
