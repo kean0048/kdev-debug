@@ -334,3 +334,11 @@ def test_knowledge_db_injects_recall(tmp_path, capsys):
     assert data["metrics"]["kb_cases_with_matches"] == 1
     assert data["cases"]["nfs-timeout"]["kb_matches"] >= 1
     assert "kb_usage_entries" in data["metrics"]
+
+
+def test_delay_paces_cases(monkeypatch):
+    from evals.run_eval import main
+    slept = []
+    monkeypatch.setattr("time.sleep", lambda s: slept.append(s))
+    assert main(["--only", "oom", "--repeat", "2", "--delay", "0.25", "--json"]) == 0
+    assert 0.25 in slept

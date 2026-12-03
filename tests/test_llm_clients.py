@@ -213,3 +213,9 @@ def test_connection_error_gets_a_reachable_message(monkeypatch):
         assert "cannot reach the LLM service at" in str(e)
         assert "connection was refused" in str(e)
         assert e.__cause__ is not None  # underlying error kept in the chain
+
+
+def test_rate_limit_backoff_is_patient():
+    assert llm._retry_delay(Exception("HTTP 429 Too Many Requests"), 0) >= 20
+    assert llm._retry_delay(Exception("rate limited"), 1) >= 40
+    assert llm._retry_delay(Exception("connection reset"), 0) == 2.0

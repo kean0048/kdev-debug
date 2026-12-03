@@ -494,6 +494,10 @@ def main(argv=None) -> int:
     ap.add_argument("--cases-dir", metavar="DIR",
                     help="case root instead of evals/cases (e.g. evals/holdout "
                          "for the untouched false-positive / injection set)")
+    ap.add_argument("--delay", type=float, default=0.0, metavar="SECONDS",
+                    help="pause between cases/repeats — shared API keys are "
+                         "rate limited (a MiniMax 3x26 burst once dissolved "
+                         "run 3 into HTTP 429s; --delay 3 avoids this)")
     args = ap.parse_args(argv)
     if args.repeat < 1:
         ap.error("--repeat must be >= 1")
@@ -535,6 +539,7 @@ def main(argv=None) -> int:
         from dmesg_agent.knownissues import KnownIssueStore
         kb_store = KnownIssueStore(args.knowledge_db)
     memory_db = Path(args.memory_db) if args.memory_db else None
+    metadata["delay_seconds"] = args.delay
     metadata["memory_db"] = str(memory_db) if memory_db else ""
     metadata["memory_include_candidates"] = bool(args.memory_include_candidates)
     metadata["knowledge_db"] = str(args.knowledge_db or "")
@@ -551,6 +556,8 @@ def main(argv=None) -> int:
     def run_one(run_idx: int, idx: int, case: Path) -> dict:
         tag = f"r{run_idx + 1}" if args.repeat > 1 else ""
         prefix = f"[{tag + ' ' if tag else ''}{idx}/{len(cases)}]"
+        if args.delay and (run_idx or idx > 1):
+            time.sleep(args.delay)
         print(f"{prefix} {case.name} — analysing…", file=sys.stderr, flush=True)
         started_one = time.monotonic()
         dump_dir = dump_root

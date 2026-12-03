@@ -30,6 +30,14 @@ _HTTP_HINTS = {
 }
 
 
+def _retry_delay(err: Exception, attempt: int) -> float:
+    """Backoff between chat retries; rate limits need minutes, not seconds."""
+    text = str(err)
+    if "429" in text or "rate limit" in text.lower():
+        return 25.0 * (attempt + 1)
+    return 2.0 * (attempt + 1)
+
+
 def _friendly_http_error(err: Exception, url: str) -> str | None:
     """One-line actionable description for an HTTP error, or None."""
     resp = getattr(err, "response", None)
@@ -274,7 +282,7 @@ class Client:
                 if self._adapt_request(base, e):
                     continue
                 if attempt < retries:
-                    time.sleep(2 * (attempt + 1))
+                    time.sleep(_retry_delay(e, attempt))
         friendly = _friendly_http_error(last_err, url) if last_err else None
         raise LLMError(f"LLM call failed: {friendly or last_err}") from last_err
 
