@@ -20,6 +20,19 @@ def test_severity_policy_pins_stalls_and_process_crashes():
     assert "Core dumped" in SYSTEM_PROMPT
 
 
+def test_critical_requires_uncontained_event():
+    # measured: models graded contained EDAC UE as critical; critical is for
+    # what the kernel could NOT contain
+    assert "could NOT contain" in SYSTEM_PROMPT
+    assert "isolated the poisoned page" in SYSTEM_PROMPT
+
+
+def test_one_off_recorded_events_are_findings():
+    # measured: a single corrected AER slipped from findings to inconclusive
+    assert "single corrected PCIe AER error" in SYSTEM_PROMPT
+    assert "not an open question" in SYSTEM_PROMPT
+
+
 def test_ecc_routing_distinguishes_device_from_resource():
     # measured live drift: EDAC CE findings flip between hardware and memory;
     # the failing DIMM is hardware, "memory" is reserved for resource states
