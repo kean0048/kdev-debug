@@ -188,3 +188,28 @@ def test_friendly_http_error_hints():
     assert "rejected the API key" in _friendly_http_error(err(401), "u")
     assert "rate limited" in _friendly_http_error(err(429), "u")
     assert _friendly_http_error(ValueError("x"), "u") is None
+
+
+def test_connection_error_gets_a_reachable_message(monkeypatch):
+    """The chat retry loop must not surface raw urllib3 text to users."""
+    monkeypatch.setattr(llm.time, "sleep", lambda s: None)
+
+    class DeadSession:
+        headers = {}
+
+        def post(self, url, json=None, timeout=None, stream=False):
+            raise requests.ConnectionError(
+                "HTTPConnectionPool(host='127.0.0.1', port=1): Max retries "
+                "exceeded (Caused by NewConnectionError('Failed to establish "
+                "a new connection: [Errno 111] Connection refused'))")
+
+    cfg = LLMConfig(base_url="http://127.0.0.1:1", model="m", api_key=None)
+    client = llm.Client(cfg)
+    client._session = DeadSession()
+    try:
+        client.chat([{"role": "user", "content": "x"}], retries=0)
+        raise AssertionError("expected LLMError")
+    except llm.LLMError as e:
+        assert "cannot reach the LLM service at" in str(e)
+        assert "connection was refused" in str(e)
+        assert e.__cause__ is not None  # underlying error kept in the chain

@@ -37,6 +37,9 @@ def _friendly_http_error(err: Exception, url: str) -> str | None:
     hint = _HTTP_HINTS.get(code)
     if hint:
         return f"{hint} (HTTP {code} from {url})"
+    if isinstance(err, requests.exceptions.ConnectionError):
+        return (f"cannot reach the LLM service at {url} — the connection was "
+                f"refused or timed out (is the server running? check --base-url)")
     return None
 
 
