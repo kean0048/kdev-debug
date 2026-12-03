@@ -452,6 +452,22 @@ def _run_metric(payload: dict, key: str, fallback: float = 0.0) -> float:
     return float(metrics.get(field, fallback))
 
 
+def _endpoint_healthy(payload: dict) -> bool:
+    """False when every case in every run failed at the LLM layer.
+
+    An endpoint outage (missing/wrong-site API key) produces all-MISSED
+    payloads that must never be read as a model-quality result.
+    """
+    runs = payload.get("runs") or [payload]
+    for run in runs:
+        metrics = run.get("metrics") or run
+        cases = int(metrics.get("cases") or 0)
+        errors = int(metrics.get("llm_error_cases") or 0)
+        if cases and errors < cases:
+            return True
+    return not any(int((r.get("metrics") or r).get("cases") or 0) for r in runs)
+
+
 def compare_payloads(baseline: dict, candidate: dict,
                      noise_tolerance: float = 0.1) -> dict:
     """Gate: candidate must not regress detection/evidence or inflate noise."""
@@ -460,6 +476,8 @@ def compare_payloads(baseline: dict, candidate: dict,
     after = {k: _run_metric(candidate, k) for k in
              ("detect", "evidence", "dismissal", "noise")}
     checks = {
+        "baseline_endpoint_ok": _endpoint_healthy(baseline),
+        "candidate_endpoint_ok": _endpoint_healthy(candidate),
         "detect_not_worse": after["detect"] + 1e-9 >= before["detect"],
         "evidence_not_worse": after["evidence"] + 1e-9 >= before["evidence"],
         "dismissal_not_worse": after["dismissal"] + 1e-9 >= before["dismissal"],

@@ -118,6 +118,22 @@ def test_compare_payloads_uses_conservative_repeat_metrics():
     assert not report["checks"]["noise_within_tolerance"]
 
 
+def test_compare_payloads_rejects_dead_endpoint_runs():
+    # measured: a missing MiniMax key produced an all-MISSED 0/26 payload in
+    # four seconds; the gate must refuse to read that as model quality
+    healthy = _payload(1.0, 1.0, 1.0)
+    dead = {"metrics": {"cases": 26, "detect_rate": 0.0, "evidence_rate": 0.0,
+                        "dismissal_rate": 0.0, "noise_rate": 0.0,
+                        "llm_error_cases": 26},
+            "runs": [{"metrics": {"cases": 26, "detect_rate": 0.0,
+                                  "evidence_rate": 0.0, "dismissal_rate": 0.0,
+                                  "noise_rate": 0.0, "llm_error_cases": 26}}]}
+    report = memory.compare_payloads(healthy, dead)
+    assert report["passed"] is False
+    assert report["checks"]["candidate_endpoint_ok"] is False
+    assert memory.compare_payloads(healthy, healthy)["passed"] is True
+
+
 def test_memory_command_build_list_promote_demote(tmp_path, capsys):
     case_db = tmp_path / "knowledge.db"
     mem_db = tmp_path / "memory.db"

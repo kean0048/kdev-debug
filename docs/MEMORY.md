@@ -84,7 +84,11 @@ The gate is conservative and repeat-aware:
 - evidence/dismissal use the **worst** run;
 - noise may rise by at most `--noise-tolerance` (default 0.1).
 
-If any check fails, candidates stay inactive and the report exits 1. Inspect the
+A payload whose every case failed at the LLM layer (missing or wrong-site API
+key — measured: a 401 storm produced a "0/26" file in four seconds) is rejected
+outright by `baseline_endpoint_ok` / `candidate_endpoint_ok`: an endpoint outage
+is never a model-quality score. If any check fails, candidates stay inactive
+and the report exits 1. Inspect the
 JSON report to see which axis regressed. `--force` exists only for a manual
 bootstrap; do not use it as a shortcut.
 

@@ -246,9 +246,39 @@ def test_no_thinking_flag_wires_extra_body(monkeypatch):
             raise re_mod.LLMError("down")
 
     monkeypatch.setattr(re_mod, "Client", FakeClient)
+    # all cases error at the LLM layer -> run_exit 2: an endpoint failure is
+    # never a model-quality score
     assert re_mod.main(["--live", "--no-thinking",
-                        "--base-url", "http://127.0.0.1:1", "--only", "oom"]) == 0
+                        "--base-url", "http://127.0.0.1:1", "--only", "oom"]) == 2
     assert seen["cfg"].extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
+
+
+def test_all_endpoint_errors_flagged_not_scored():
+    from dmesg_agent.llm import LLMError
+
+    class Boom:
+        last_finish_reason = None
+        last_model = None
+
+        def chat(self, messages, retries=0, stream_cb=None):
+            raise LLMError("HTTP 401 rejected the API key")
+
+    case = CASES / "oom"
+    row = run_case(case, Boom())
+    assert row["llm_error"] is True and row["status"] == "MISSED"
+    m = aggregate({"oom": row})
+    assert m["llm_error_cases"] == 1
+
+
+def test_partial_endpoint_errors_flagged():
+    # a run where SOME cases error still scores, but the metric shows it
+    ok = {"status": "DETECTED", "severity_ok": True, "evidence_ok": True,
+          "dismissal_ok": True, "findings_emitted": 1, "expected_count": 1}
+    err = {"status": "MISSED", "severity_ok": False, "evidence_ok": False,
+           "dismissal_ok": False, "findings_emitted": 0, "expected_count": 1,
+           "llm_error": True}
+    m = aggregate({"a": ok, "b": err})
+    assert m["llm_error_cases"] == 1
 
 
 def test_repeat_rejects_zero():

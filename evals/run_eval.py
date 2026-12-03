@@ -345,14 +345,17 @@ def run_case(case_dir: Path, client, triage: bool = True,
                                    known_issues_text=kb_text,
                                    memory_text=mem_text)
     except LLMError as e:
-        # one transient endpoint failure must not abort the whole benchmark
+        # one transient endpoint failure must not abort the whole benchmark —
+        # but it is flagged: a run where everything errors measures the
+        # endpoint, not the model (a missing/wrong-site API key once produced
+        # a "0/26 detected" report in four seconds)
         return _finish({"status": "MISSED", "severity_ok": False, "evidence_ok": False,
-                        "dismissal_ok": False, "findings_emitted": 0,
+                        "dismissal_ok": False, "findings_emitted": 0, "llm_error": True,
                         "expected_count": int(expect.get("expected_count", 1)),
                         "detail": f"LLM error: {e}"})
     if not isinstance(result, dict):
         return _finish({"status": "MISSED", "severity_ok": False, "evidence_ok": False,
-                        "dismissal_ok": False, "findings_emitted": 0,
+                        "dismissal_ok": False, "findings_emitted": 0, "llm_error": True,
                         "expected_count": 1,
                         "detail": "no valid JSON from model"},
                        {"raw_answer": raw})
@@ -385,6 +388,7 @@ def aggregate(rows: dict[str, dict]) -> dict:
         "memory_cases_with_matches": sum(1 for r in rows.values()
                                          if r.get("memory_matches")),
         "memory_entries": sum(r.get("memory_matches", 0) for r in rows.values()),
+        "llm_error_cases": sum(1 for r in rows.values() if r.get("llm_error")),
         "no_findings_cases": sum(1 for r in rows.values() if r.get("no_findings")),
         "false_positive_rate": round(
             sum(1 for r in rows.values()
@@ -614,6 +618,19 @@ def main(argv=None) -> int:
         if ab_metrics is not None:
             print("metrics (no triage):", json.dumps(ab_metrics))
 
+    if args.live:
+        errored = [r for r in runs if r["metrics"].get("llm_error_cases", 0)
+                   >= r["metrics"]["cases"]]
+        if len(errored) == len(runs):
+            print("FAIL: every case errored at the LLM layer — this run measures "
+                  "the endpoint, not the model. Check the API key and provider "
+                  "site (minimax-cn = domestic key at api.minimaxi.com; minimax "
+                  "= international at api.minimax.io).", file=sys.stderr)
+            return 2
+        if errored:
+            print(f"warning: {len(errored)} of {len(runs)} run(s) failed entirely "
+                  f"at the LLM layer — results do not reflect model quality",
+                  file=sys.stderr)
     if args.live and metrics["detect_rate"] < args.min_locate:
         print(f"FAIL: detect_rate {metrics['detect_rate']} < {args.min_locate}", file=sys.stderr)
         return 1

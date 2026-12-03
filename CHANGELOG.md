@@ -5,6 +5,15 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ## [Unreleased]
 
+### Fixed
+
+- A live eval whose every case failed at the LLM layer (missing/wrong-site API
+  key — measured: 78 HTTP 401s in four seconds produced a "0/26 detected"
+  report) is now refused: `run_eval` exits 2 with an explicit "this run
+  measures the endpoint, not the model" message, the metrics expose
+  `llm_error_cases`, and the memory promotion gate rejects such payloads via
+  `baseline_endpoint_ok` / `candidate_endpoint_ok`.
+
 ### Added
 
 - **Automatic case promotion**: a candidate whose finding recurs in ≥2
