@@ -2,12 +2,13 @@
 
 A [sashiko](https://sashiko.dev)-style AI diagnosis agent for kernel logs. Feed it a dmesg and the LLM **triages issues into three tiers** (confirmed / open questions / dismissed); for each open question it **automatically collects deeper data and re-verifies it** (prompting for a password when root is needed); every piece of evidence is **matched verbatim** against the raw data to prevent hallucination.
 
-Pipeline (v0.6):
+Pipeline (v0.7):
 
 ```
 collect → triage prefilter → proactive system scan (when the log is quiet) + system-change
         correlation (reboots, kernel/package installs, suspend/resume around the first fault)
         + deterministic prefetch → deterministic facts (rule-extracted) + host case history
+        + community known-issue recall + declarative long-term memory (promoted priors, non-evidence)
         → confirmed-case fast path (skip deep collection when a confirmed case matches)
         → LLM three-tier analysis
         → per inconclusive item: whitelisted playbook collection (sudo prompt) → LLM verdict;

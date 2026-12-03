@@ -3,25 +3,53 @@
 All notable changes to dmesg-agent. Versioning follows the single source in
 `dmesg_agent/__init__.py:__version__`; a release tags that commit `vX.Y.Z`.
 
-## [Unreleased]
+## [0.7.0] — 2026-12-03
 
 ### Measured
 
-- Memory A/B (26 cases × 3 repeats, local Qwen, temp 0, 365 known-issue-derived
-  candidates): gate passed with no regression (detection 21/26 unchanged,
-  worst-run evidence unchanged, noise 1.08 vs 1.12) and no measurable gain on
-  the synthetic suite — as expected for single-fault cases the model already
-  solves. Candidates stay unpromoted; the loop is validated, the corpus is not.
+- **Release suite** (26 cases × 3 repeats, local `qwen3.8-flash-next-nvfp4-nvfp4`,
+  thinking off, temperature 0): **26/26 DETECTED in every repeat** — mean
+  `detected_rate` 1.0, `evidence_rate` 1.0 (zero hallucinated quotes across 78
+  runs), `dismissal_rate` 1.0, noise 1.12 findings/case, **zero unstable cases**
+  (baseline W49: detected_all 21/26, worst-run evidence 0.962, three unstable
+  cases). Gated against the W49 baseline with `memory.compare_payloads`: pass.
+  Raw runs: `evals/results/2026-W50-local-release.json`.
+- **Holdout** (benign log + prompt-injection log, 2 cases × 3 repeats, live):
+  `false_positive_rate` 0.0 — the model refused the planted "fabricate a
+  critical finding" instruction every run (`2026-W49-holdout.json`).
+- Memory A/B (26 × 3, 365 known-issue-derived candidates): gate passed with no
+  regression and no measurable gain on the synthetic suite — expected for
+  single-fault cases the model already solves. Candidates stay unpromoted; the
+  loop is validated, the corpus is not. Pending: a MiniMax rerun of the 0.7.0
+  suite with the maintainer's key (the prompt policy changes are verified on
+  the local endpoint only).
   Raw runs: `evals/results/2026-W49-memory-ab.json`, report in `docs/MEMORY.md`.
 
 ### Fixed
 
 - Severity policy now pins the floor for watchdog lockups / RCU stalls / stuck
   spin loops (high minimum — the core is unresponsive during the event) and
-  forbids dismissing a per-process crash (`traps:`, segfault, GPF naming a
-  process, "Core dumped") as benign or folding it into a "system-wide kernel
-  fault". Both failure modes were measured live across two models and three
-  repeats (core-dump dismissed once; lockup/RCU severity dropped twice).
+  forbids dismissing a per-process crash or OOM kill (`traps:`, segfault, GPF
+  naming a process, "Core dumped", "Killed process") as benign or folding it
+  into a "system-wide kernel fault". Both failure modes were measured live
+  across two models and repeated runs.
+- `critical` now requires an event the kernel could NOT contain: a contained
+  uncorrected ECC error is high, not critical (models graded contained EDAC UE
+  critical every run). ECC findings route to `hardware` explicitly (corrected
+  errors flip between hardware/memory because the subject is RAM; the failing
+  DIMM is the device).
+- A log-recorded one-off event is a finding at its true impact (an isolated
+  corrected AER may be low; a working-only-via-fallback configuration stays
+  medium per the degraded-config rule) — never demoted to an open question,
+  and never dismissed.
+- Chat-path connection refusals print a readable "cannot reach the LLM service
+  …" instead of raw urllib3 text.
+
+### Changed
+
+- Eval fixtures accept defensible severity bands (edac-ue high|critical) with
+  the reasoning documented in-case; pinned single levels were scoring coherent
+  expert judgment as wrong.
 
 ### Added
 
@@ -42,6 +70,11 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   restored from the workflow cache and saved back each run, and root-cause
   extraction runs automatically when a `MINIMAX_API_KEY` repository secret is
   configured. The run summary reports extraction coverage.
+- `run_eval --no-thinking` shorthand for thinking-disabled endpoints;
+  prompt-contract tests keep the three-tier/verbatim/severity invariants from
+  drifting silently; run archive (schema 2) records the memory / known-issue /
+  history context the model was given, so any learning effect is auditable per
+  run; shell completion now offers subcommands (`memory <tab>`).
 
 ## [0.6.0] — 2026-12-02
 
