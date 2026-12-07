@@ -106,14 +106,6 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   optional `attribution` label (`driver|kernel|firmware|bios|userspace|hardware|
   platform|unknown — reason`), validated by `validate_analysis` and rendered in
   the report.
-- **Read-only Jira connector (`dmesg-agent jira fetch KEY --dest DIR`).** Pulls
-  one issue (description + comments as reporter context) and its attachments
-  into a bundle directory that `--bundle` then analyzes across versions — the
-  Sutton-bot style of root-causing, fed from the tracker. GET-only; the token is
-  read only from `DMESG_AGENT_JIRA_TOKEN` (never argv), TLS verification is on by
-  default (internal CA via `DMESG_AGENT_JIRA_CA_BUNDLE`), and attachment names
-  are sanitized to a basename so a path like `../../etc/passwd` cannot escape the
-  destination directory. No secret is ever written into the repository.
 
 - **Automatic case promotion**: a candidate whose finding recurs in ≥2
   independent runs with every evidence quote verified verbatim in each is

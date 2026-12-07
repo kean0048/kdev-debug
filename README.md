@@ -118,12 +118,6 @@ dmesg-agent --file sosreport-*.tar.xz --issue jira-description.txt -o report.md
 #     matrix so a defect can be attributed to driver vs kernel vs firmware.
 dmesg-agent --bundle ./sutton-5241/ -o report.md     # optional issue.json / description.txt / comments.txt
 
-# 1e) Pull a Jira ticket (read-only) into a bundle, then analyze it.
-#     Token from the environment only; the connector never writes back to Jira.
-export DMESG_AGENT_JIRA_URL=https://jira.internal DMESG_AGENT_JIRA_TOKEN=***
-dmesg-agent jira fetch SUTTON-5241 --dest ./sutton-5241
-dmesg-agent --bundle ./sutton-5241 -o report.md
-
 # 2) Local machine (full pipeline: prefetch + deep verification; reading dmesg needs root)
 sudo .venv/bin/dmesg-agent
 dmesg-agent --boot previous
