@@ -36,7 +36,7 @@ class CollectCmd:
 SIGNATURE_TO_SUBSYSTEM = {
     "oom": "memory",
     "nvme": "storage", "ata": "storage", "io-error": "storage", "fs-error": "storage",
-    "gpu-amd": "gpu", "gpu-nvidia": "gpu", "gpu-nouveau": "gpu",
+    "gpu-amd": "gpu", "gpu-nvidia": "gpu", "gpu-nouveau": "gpu", "gpu-intel": "gpu",
     "thermal": "thermal",
     "net-link": "network", "net-ddos": "network", "nfs": "network",
     "lockup": "locking", "hung-task": "locking", "call-trace": "locking",

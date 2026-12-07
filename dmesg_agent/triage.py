@@ -30,25 +30,40 @@ SIGNATURES: list[tuple[str, re.Pattern]] = [
         # also appears in driver errors (e.g. NVRM's NV_ERR_NO_MEMORY)
         ("oom", r"Out of memory: Killed process|oom-kill|oom_reaper|Memory cgroup out of memory"),
         ("segfault", r"segfault|\btraps:|\bDo \w+ fault\b"),
-        ("fs-error", r"EXT4-fs error|EXT4-fs warning|XFS \(.*\): .*(error|corruption)|BTRFS.*error"),
+        ("fs-error", r"EXT4-fs error|EXT4-fs warning|XFS \(.*\): .*(error|corruption)|BTRFS.*error|"
+                     r"(?:exFAT|vfat|ntfs|f2fs)[- ]?fs.*(?:not properly unmounted|corrupt|error)|"
+                     r"Volume was not properly unmounted|Please run fsck"),
         ("io-error", r"I/O error|blk_update_request|critical target|medium error|critical write"),
         ("nvme", r"nvme[0-9]*.*(error|timeout|reset|abort|failing)"),
         ("ata", r"ata[0-9]+.*(error|exception|hardreset|failed|EMERG)"),
         ("mce", r"\bmce\b|Machine check|Hardware Error|Uncorrectable"),
         ("edac", r"EDAC.*(error|corrected)"),
-        ("pcie-aer", r"\bAER\b|PCIe Bus Error|pcieport.*error"),
-        ("thermal", r"thermal|temperature above|throttl|over-heat|overheat"),
-        ("gpu-amd", r"amdgpu.*(reset|hang|ih error|halt|timeout)|ring .*timeout|\[drm\].*timeout"),
+        # "AER" alone also appears in capability listings and "AER: enabled with
+        # IRQ n" on every healthy boot; require an actual error report
+        ("pcie-aer", r"AER:\s*(?:Corrected|Uncorrected|Fatal|Non-?Fatal)|PCIe Bus Error|"
+                     r"pcieport.*error|\bAER\b.*(?:error|fail)"),
+        # "thermal" alone matches governor registration, thermal_zone registration
+        # and "Thermal monitoring enabled" on every healthy boot
+        ("thermal", r"temperature (?:above|exceed|critical)|"
+                    r"\bthermal\b.*(?:throttl|critical|shutdown|shutting down|trip|exceed|"
+                    r"alert|failed|error|warning)|throttl|over-?heat"),
+        # word boundaries: "hang" must not match inside "changed"
+        ("gpu-amd", r"amdgpu.*\b(?:reset\w*|hang(?:s|ing)?|ih error|halt\w*|timeouts?)\b|"
+                    r"ring .*timeout|\[drm\].*timeout"),
         ("gpu-nvidia", r"\bXid\b|\bNVRM\b|nvidia.*(error|fault|bug)"),
         ("gpu-nouveau", r"nouveau.*(error|fault|gr \d)"),
+        ("gpu-intel", r"i915.*\b(?:errors?|fail(?:ed|ure|s)?|hang(?:s|ing)?|reset\w*|timeouts?|bugs?)\b"),
         ("usb", r"usb .*(disconnect|reset|error)|xhci.*(died|error|timeout)|hub .*(disconnect|error)"),
         ("net-link", r"link is (down|up)|NIC Link is (Down|Up)"),
         ("nfs", r"nfs: server \S+ (?:not responding|timed out)|"
                 r"NFS: server \S+ not responding"),
         ("net-ddos", r"possible SYN flooding|TCP: request_sock"),
         ("security", r"audit:.*denied|apparmor.*DENIED|avc:\s*denied"),
-        ("firmware", r"(Direct-)?[Ff]irmware load.*(?:fail|error)|failed to load"),
-        ("driver", r"driver .*(?:failed|error)|(?:probe|init).*(?:failed|error)"),
+        ("firmware", r"(Direct-)?[Ff]irmware load.*(?:fail|error)|failed to load|"
+                     r"no suitable firmware found|Failed to open topology file"),
+        ("driver", r"driver .*(?:failed|error)|(?:probe|init).*(?:failed|error)|"
+                   r"[Tt]imeout reading .*register|Bluetooth:.*(?:fail|error)|"
+                   r"unrecognized JEDEC id"),
         ("power", r"(suspend|resume|hibernate).*fail|ACPI.*error"),
         # additional signatures in the style of syzkaller pkg/report
         ("lockdep", r"circular locking|deadlock|inconsistent lock state|already held|trying to lock"),
@@ -65,6 +80,14 @@ SIGNATURES: list[tuple[str, re.Pattern]] = [
 ]
 
 GENERIC_LEVEL = re.compile(r"\b(err|error|fail|failed|failure|fault|crit|alert|emerg|panic)\b", re.IGNORECASE)
+
+# Lines that carry a signature's wording but are known-benign boot chatter.
+# A false-positive segment is not free: every selected signature becomes a
+# signal the analysis is *required* to address, so benign chatter forces the
+# model to invent a finding or a dismissal for it.
+SUPPRESS: dict[str, re.Pattern] = {
+    "warning": re.compile(r"i8042: Warning: Keylock active", re.IGNORECASE),
+}
 
 # Signals the analysis must address once triage selects them: name -> keywords
 # that show the model dealt with the signal somewhere (a finding, an
@@ -90,6 +113,7 @@ COVERAGE_SIGNALS: dict[str, tuple[str, ...]] = {
     "gpu-amd": ("amdgpu", "gpu", "ring"),
     "gpu-nvidia": ("nvidia", "nvrm", "xid", "gpu"),
     "gpu-nouveau": ("nouveau", "gpu"),
+    "gpu-intel": ("i915", "gpu", "drm", "display"),
     "usb": ("usb", "xhci", "hid"),
     "net-link": ("link", "nic", "network", "ethernet"),
     "nfs": ("nfs", "network", "server", "timeout"),
@@ -156,7 +180,9 @@ def find_blocks(lines: list[str]) -> list[Block]:
     """Return suspicious segments sorted by line number and merged. If nothing matches, return a single whole-log block."""
     intervals: list[list] = []  # [start, end, [names]]
     for i, line in enumerate(lines):
-        names = [name for name, pat in SIGNATURES if pat.search(line)]
+        names = [name for name, pat in SIGNATURES
+                 if pat.search(line)
+                 and not (name in SUPPRESS and SUPPRESS[name].search(line))]
         if names:
             _push(intervals, max(0, i - CONTEXT), min(len(lines) - 1, i + CONTEXT), names)
     if not intervals:
