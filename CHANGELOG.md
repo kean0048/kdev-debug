@@ -5,7 +5,73 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ## [Unreleased]
 
+### Changed
+
+- **Evidence verification now has teeth.** An unverified conclusion is no longer
+  a conclusion: a finding whose quotes cannot be verified against the corpus is
+  demoted to `inconclusive_concerns` (`unverified: "finding"`), and a dismissal
+  without a verifiable counter-quote is reverted (`unverified: "dismissal"`).
+  Demotion runs before the post plugins, so an unverified finding can no longer
+  enter the case library as a confirmed case. The report, `--brief` and the HTML
+  renderer show a banner, the verdict health becomes `UNVERIFIED`, and the CLI
+  exits **5** (new) instead of 0.
+- **Quote matching is one-directional.** Containment in the reverse direction
+  (a real log line appearing somewhere inside a longer quote) let a fabricated
+  sentence pass as evidence; it is no longer accepted. A quote may still be a
+  ≥12-char fragment of a real line, and may now span consecutive lines.
+- A validation failure that survives the feedback retry is recorded on the
+  result (`validation_errors`) instead of being discarded, and is reported.
+- `deep_dive` never merges a verdict that failed validation: the concern stays
+  open and the discarded verdict's errors are kept in `deep_dive.rounds`.
+- **There is no default LLM endpoint.** `DEFAULT_BASE_URL` is empty and the
+  `custom` preset resolves to `not set`, so a run without `--base-url`, a
+  provider preset, `DMESG_AGENT_BASE_URL` or a config file exits 2 with an
+  actionable message *before any collection* — a diagnosis POSTs the whole
+  kernel log, the system scan and the API key, so the target must be chosen
+  explicitly rather than guessed.
+- **Lazy known-issue extraction is opt-in.** Fetching from lore/Bugzilla/
+  Launchpad/GitLab during a diagnosis is the only step that contacts
+  third-party hosts, so `lazy_extract` now defaults to `false`; enable it per
+  run with `--lazy-extract` or in the config file. `--no-lazy-extract` still
+  force-disables.
+- **Automatic case promotion is opt-in** (`--auto-confirm`); `--no-auto-confirm`
+  remains the kill switch.
+- A confirmed-case library match no longer skips deep collection: the stored
+  case is injected as non-evidence context only, so a wrong past conclusion can
+  no longer suppress the verification that would contradict it.
+- Prefetched command output now joins the evidence corpus (`ctx.scan_lines`), so
+  a quote taken from a prefetched fact can actually be verified.
+- **Triage recalibrated against real machine logs.** Measured on two ThinkPad
+  captures (kernel 6.17.0-1017-oem, plain boot and suspend/resume), the old
+  prefilter selected 11–12 segments of which ~9 were healthy boot chatter
+  (`Thermal monitoring enabled`, `Registered thermal governor`,
+  `AER: enabled with IRQ n`, `_OSC: OS now controls [… AER …]`, `i8042:
+  Warning: Keylock active`) while dropping every fault the user would actually
+  report: an exFAT volume left dirty (`Please run fsck`), a missing SOF audio
+  topology, Bluetooth codec read failures, i915 selective-fetch failures and
+  igc register timeouts after resume. `thermal` / `pcie-aer` now require a real
+  event, `SUPPRESS` removes known-benign chatter, GPU patterns are word-bounded
+  (`hang` no longer matches inside `changed`), and the missing fault classes are
+  covered — including a new `gpu-intel` signature routed to `gpu`. The same two
+  logs now yield 7–10 segments, each containing a genuine signal. This matters
+  beyond precision: every selected signature becomes a signal the analysis is
+  *required* to address, so false positives forced the model to invent findings
+  or dismissals for boot noise.
+
 ### Fixed
+
+- `evidence: null` in a finding/concern/verdict no longer raises `TypeError`
+  during verification.
+- `validate_analysis` rejects out-of-range or non-integer `evidence.line`.
+- `--brief` no longer hides the evidence pass rate and unverified conclusions.
+- Removed a dead `return` at the end of `deep_dive`.
+- SSH uses `RejectPolicy`: an unknown host key aborts instead of being trusted.
+- An SSH command that exits non-zero returns `ok=False`, so a failed command's
+  output is no longer collected as evidence; the channel is read for its exit
+  status and closed.
+- The run archive redacts `--api-key` / `--ssh-password` values (both `--flag
+  value` and `--flag=value` forms) from the stored `argv`, since archives are
+  downloadable from the web UI.
 
 - A live eval whose every case failed at the LLM layer (missing/wrong-site API
   key — measured: 78 HTTP 401s in four seconds produced a "0/26 detected"
@@ -23,8 +89,9 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   fully-verified faults on a real host now arm the fast path and feed
   `memory build` without manual `cases confirm` bookkeeping. A `fixed` case
   that reopens must earn promotion again from scratch. `--auto-confirm-runs N`
-  tunes the threshold; `--no-auto-confirm` disables it. Occurrences record
-  their evidence-verification outcome (`occurrences.evidence_pass`).
+  tunes the threshold; `--auto-confirm` enables it (it is off by default) and
+  `--no-auto-confirm` disables it. Occurrences record their
+  evidence-verification outcome (`occurrences.evidence_pass`).
 
 ## [0.7.0] — 2026-12-03
 

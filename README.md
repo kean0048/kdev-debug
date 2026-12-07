@@ -9,11 +9,12 @@ collect → triage prefilter → proactive system scan (when the log is quiet) +
         correlation (reboots, kernel/package installs, suspend/resume around the first fault)
         + deterministic prefetch → deterministic facts (rule-extracted) + host case history
         + community known-issue recall + declarative long-term memory (promoted priors, non-evidence)
-        → confirmed-case fast path (skip deep collection when a confirmed case matches)
+        → confirmed-case recall (a matching confirmed case is injected as context; deep collection still runs)
         → LLM three-tier analysis
         → per inconclusive item: whitelisted playbook collection (sudo prompt) → LLM verdict;
           still inconclusive → follow-up round routed by the stated gap (up to --deep-rounds)
-        → verbatim evidence check → verdict-first Markdown / brief / HTML report
+        → verbatim evidence check (unverified conclusions are demoted, never confirmed)
+        → verdict-first Markdown / brief / HTML report
         → run archive (full LLM I/O + context, replayable)
 ```
 
@@ -167,7 +168,8 @@ Pipeline switches:
 | `--knowledge-db PATH` | case-library SQLite path (or env `DMESG_AGENT_KNOWLEDGE_DB`) |
 | `--known-issues-db PATH` | community known-issue store for diagnosis-time recall (or env `DMESG_AGENT_KNOWN_ISSUES_DB`) |
 | `--no-known-issues` | skip community known-issue recall in the analysis prompt |
-| `--no-lazy-extract` | do not fetch/extract unextracted top matches during diagnosis |
+| `--lazy-extract` | fetch/extract unextracted top matches during this diagnosis (off by default: it contacts lore.kernel.org / Bugzilla / Launchpad / GitLab) |
+| `--no-lazy-extract` | never fetch unextracted top matches, even when the config enables it |
 | `--memory-db PATH` | declarative memory store (or env `DMESG_AGENT_MEMORY_DB`; see `docs/MEMORY.md`) |
 | `--no-memory` | skip long-term memory recall in the analysis prompt |
 | `--host-id ID` | host identity for the case library (default: machine-id on live/SSH; hostname parsed from journalctl lines for `--file`; the file name is a warned last resort) |
@@ -323,9 +325,9 @@ dmesg-agent cases fixed 3               # a recurrence reopens it (regression fl
 
 Matching is two-tier: an **exact** fingerprint match (same fault on the same host) versus a **similar** case recalled by token-set Jaccard ≥ `--kmatch-threshold` (0.65). Recording stays in shadow mode — it never changes *this* run's conclusions.
 
-**Automatic promotion**: a candidate whose finding recurs in ≥2 independent runs with **every evidence quote verified verbatim in each** becomes `confirmed` by itself (provenance `auto:N runs, evidence 100%`, shown in `cases show`). A `fixed` case that recurs reopens as a candidate and must earn promotion again — one flaky reappearance cannot re-arm the fast path. Tune with `--auto-confirm-runs N` or disable with `--no-auto-confirm`.
+**Automatic promotion (opt-in)**: with `--auto-confirm`, a candidate whose finding recurs in ≥2 independent runs with **every evidence quote verified verbatim in each** becomes `confirmed` by itself (provenance `auto:N runs, evidence 100%`, shown in `cases show`). It is **off by default**: verbatim quotes prove the model quoted the log, not that the root cause was right, and two runs on the same log would otherwise be enough to lock a wrong conclusion in. A `fixed` case that recurs reopens as a candidate and must earn promotion again. Tune with `--auto-confirm-runs N`; `--no-auto-confirm` overrides the flag.
 
-**Fast path**: before the first LLM pass the raw suspicious log is fingerprinted and compared against the host's **confirmed** cases (evidence-kind only, containment ≥ 0.7 with ≥5 shared tokens). On a hit the stored case is injected into the prompt with an instruction to judge only the delta, and deep collection is skipped (one analysis pass still runs so every evidence quote remains verifiable against the current log). The report shows a `fast path · case #N` chip.
+**Confirmed-case recall**: before the first LLM pass the raw suspicious log is fingerprinted and compared against the host's **confirmed** cases (evidence-kind only, containment ≥ 0.7 with ≥5 shared tokens). On a hit the stored case is injected into the prompt as non-evidence context with an instruction to judge only the delta. Deep collection is **not** skipped — a past conclusion must never suppress the data that could contradict it. The report shows a `fast path · case #N` chip.
 
 **Prior context**: before analysis, `host_history()` reads the host's recent cases and last run summary and injects them as explicitly non-evidence context, so a machine that keeps failing is judged with its own history in view.
 
@@ -371,7 +373,7 @@ Flow: extract `func+0x…[module]` symbols → function-definition index (built 
 
 ### System-change correlation
 
-Whenever an executor is available the agent records recent **system changes**: boots (`last -x`, `uptime -s`), the running kernel's install time, package install/upgrade history, and — when the log carries absolute timestamps — the non-kernel journal window (± around the first suspicious segment). A sudden fault that follows a kernel/package change or a suspend/resume becomes a checkable causal link instead of a guess. All commands are read-only and declared in code; nothing model- or log-provided is executed. The data joins the prompt/evidence corpus and lands in the report appendix.
+Whenever an executor is available the agent records recent **system changes**: boots (`last -x`, `uptime -s`), the running kernel's install time, package install/upgrade history, and — when the log carries absolute timestamps — the non-kernel journal window (± around the first suspicious segment). A sudden fault that follows a kernel/package change or a suspend/resume becomes a checkable causal link instead of a guess. No command writes to the system and nothing model- or log-provided is ever executed — every command is a read-only literal declared in `playbooks.py` — but a few are intrusive on a live box (`apt-get check` takes the dpkg lock, `smartctl` wakes sleeping disks, `du`/`find` walk large trees). The data joins the prompt/evidence corpus and lands in the report appendix.
 
 ## Beyond the kernel log
 
@@ -447,9 +449,12 @@ The suite includes real captured logs (e.g. the `nvidia-nvrm-oom` and
 
 ## LLM backend
 
-Any OpenAI-compatible API, plus a native Anthropic Messages client. Default
-`http://192.168.8.43:19527`; override per run with `--provider`, `--base-url`,
-`--model`, `--api-key`, or persist a preset.
+Any OpenAI-compatible API, plus a native Anthropic Messages client. There is
+**no default endpoint** — a diagnosis sends the whole kernel log, the system
+scan and your API key, so the target must be chosen explicitly: `--provider` /
+`--base-url` / `--model` / `--api-key` per run, `DMESG_AGENT_BASE_URL` in the
+environment, or a persisted preset. Without one the run stops before any
+collection (exit 2).
 
 ```bash
 dmesg-agent config providers                 # list presets, URLs, default models, key envs
@@ -503,7 +508,7 @@ default.
 - **prefetch**: before the first analysis, system state is collected **deterministically** based on the signatures triage matched (no sudo, capped at 20K characters), removing blind model guessing
 - **deep verification**: for each open question, specialized data (SMART, NIC error counters, historical journal, hwmon, …) is collected via the subsystem's **declarative whitelist playbook** (`playbooks.py`), and the model renders a final confirmed/dismissed/inconclusive verdict from the new data; `--max-verify` caps the total, and an inconclusive verdict triggers a follow-up round routed by the model's stated gap (bounded by `--deep-rounds`, commands already run are excluded)
 - **deterministic facts before the model**: rule-based extraction (`facts.py`) of OOM victims, hung tasks, per-device I/O/fs errors, NVRM allocation failures, SMART attributes, failed units, full disks, load/memory — injected as authoritative facts and rendered as an appendix; the model is told not to contradict them
-- **fast path for confirmed cases**: raw-log structural fingerprint vs. the host's confirmed cases; a hit skips deep collection and asks the model to judge only the delta, while still verifying every quote against the current log
+- **fast path for confirmed cases**: raw-log structural fingerprint vs. the host's confirmed cases; a hit injects the stored case as non-evidence context and asks the model to judge only the delta, while deep collection and quote verification still run
 - **the model cannot run commands**: any "command suggestion" from the log or the model is never executed — only the playbook whitelist runs (log-injection defense)
 - **feedback retry**: when the JSON is invalid or an evidence reference cannot be found, the precise violation list is fed back to the model for one retry (with a budget; no infinite loop)
 - **anti-hallucination verify**: every evidence quote is compared verbatim (after normalization) against the corpus (original log + collected output); line-number offsets are auto-corrected and the pass rate is written into the report header
@@ -603,10 +608,12 @@ similarity ×1, log/device evidence, known fix pointer +1, fixed bug +0.8,
 patch +0.6, tracker report +0.4, recency up to +0.3). It injects the top
 `top_matches` (default 10) into the analysis prompt, explicitly marked as
 external reports — never as evidence. Scores are transient: the next
-diagnosis scores anew. Un-extracted top matches are lazily fetched from their
+diagnosis scores anew. Un-extracted top matches can be lazily fetched from their
 original lore thread / tracker and distilled, then cached (`max_lazy_extract`
-per diagnosis); failures leave the index-only link. Select a store with
-`--known-issues-db` / `DMESG_AGENT_KNOWN_ISSUES_DB`; disable recall with
+per diagnosis); failures leave the index-only link. This is **off by default**
+because it is the only step of a diagnosis that contacts third-party hosts —
+enable it per run with `--lazy-extract` or in the config file. Select a store
+with `--known-issues-db` / `DMESG_AGENT_KNOWN_ISSUES_DB`; disable recall with
 `--no-known-issues`, lazy extraction with `--no-lazy-extract`. The report's
 **Appendix: community known-issue recall** lists every injected match (match
 reason, source segment, upstream link) and the model's `known_issue_usage`
@@ -623,7 +630,7 @@ Weights and lazy-extraction limits default to the versioned project file
 ```json
 "known_issues": {
   "top_matches": 10,
-  "lazy_extract": true,
+  "lazy_extract": false,
   "max_lazy_extract": 10,
   "weights": {
     "base": 5.0, "exact_fingerprint": 1.0, "same_fault_class": 0.8,
@@ -737,6 +744,6 @@ CI runs on every push/PR (ruff, mypy, pytest with an 82% line-coverage gate on P
 - `--file` offline mode has no executor: no scan/prefetch/deep verification — only the proactive scan, vmcore, drgn probe and cross-boot require a live or SSH target
 - vmcore analysis needs the crash utility + a matching vmlinux on hand; the agent never fetches debuginfo itself
 - the proactive scan is a fixed whitelist snapshot, not continuous monitoring; multi-turn follow-up Q&A is not implemented
-- the case library records every finding as a candidate; recording itself is still shadow mode (it annotates findings with recurrence data but never changes a conclusion). A case becomes `confirmed` manually (`cases confirm`) or automatically once it recurs in ≥2 runs with 100% verbatim-verified evidence — that arms the fast path and declarative memory for the *next* run. With no confirmed cases the fast path stays dormant. Matching is per host.
+- the case library records every finding as a candidate; recording itself is still shadow mode (it annotates findings with recurrence data but never changes a conclusion). A case becomes `confirmed` manually (`cases confirm`), or automatically with `--auto-confirm` once it recurs in ≥2 runs with 100% verbatim-verified evidence — that arms confirmed-case recall and declarative memory for the *next* run. With no confirmed cases the recall stays dormant. Matching is per host.
 - the weekly score is a maintainer-recorded artifact; without `--live` the accuracy dimension reflects only the offline harness (the missing live accuracy is shown explicitly in the basis)
 - small local models occasionally quote a line number off by 1; verify already auto-corrects and flags it
