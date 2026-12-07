@@ -35,7 +35,7 @@ from .providers import get_provider, provider_choices, provider_table
 from .report import apply_ansi, render
 from .scorecard import format_for_check, latest_score, score_main
 from .triage import COVERAGE_SIGNALS, Block, find_blocks, render_blocks
-from .verify import VerifySummary, verify_result
+from .verify import VerifySummary, enforce_verification, verify_result
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -96,9 +96,13 @@ def build_parser() -> argparse.ArgumentParser:
                    help="correlate error-level kernel logs of the previous N boots (recurrence check)")
     p.add_argument("--no-knowledge", action="store_true",
                    help="do not record this run into the per-host case library")
+    p.add_argument("--auto-confirm", action="store_true",
+                   help="auto-promote candidates that recur with fully verified "
+                        "evidence to 'confirmed' (off by default: repetition with "
+                        "verbatim quotes is not proof the root cause was right)")
     p.add_argument("--no-auto-confirm", action="store_true",
-                   help="do not auto-promote candidates that recur with fully "
-                        "verified evidence to 'confirmed' (manual `cases confirm` only)")
+                   help="never auto-promote candidates, even with --auto-confirm "
+                        "(manual `cases confirm` only)")
     p.add_argument("--auto-confirm-runs", type=int, default=2, metavar="N",
                    help="independent runs with 100%% verified evidence needed to "
                         "auto-confirm a case (default 2)")
@@ -111,8 +115,13 @@ def build_parser() -> argparse.ArgumentParser:
                         "or DMESG_AGENT_KNOWN_ISSUES_DB)")
     p.add_argument("--no-known-issues", action="store_true",
                    help="skip community known-issue recall in the analysis prompt")
+    p.add_argument("--lazy-extract", action="store_true",
+                   help="fetch and distill unextracted known-issue matches during "
+                        "this diagnosis (off by default: it contacts lore.kernel.org / "
+                        "Bugzilla / Launchpad / GitLab)")
     p.add_argument("--no-lazy-extract", action="store_true",
-                   help="do not fetch/extract unextracted known issues on demand")
+                   help="never fetch unextracted known issues, even when the config "
+                        "file enables lazy_extract")
     p.add_argument("--memory-db", metavar="PATH",
                    help="declarative long-term memory store "
                         "(default: $XDG_DATA_HOME/dmesg-agent/memory.db, "
@@ -520,6 +529,20 @@ def _plugin_name(fn) -> str:
     return getattr(meta, "name", getattr(fn, "__name__", "?"))
 
 
+def _unverified_report(result: dict) -> str:
+    """Why this run must not be read as a clean diagnosis (empty when it is)."""
+    parts = []
+    ver = result.get("verification") or {}
+    if ver.get("demoted_findings"):
+        parts.append(f"{ver['demoted_findings']} finding(s) demoted for unverified evidence")
+    if ver.get("reverted_dismissals"):
+        parts.append(f"{ver['reverted_dismissals']} dismissal(s) reverted for a missing counter-quote")
+    errors = result.get("validation_errors") or []
+    if errors:
+        parts.append(f"{len(errors)} schema/evidence contract violation(s) after the retry")
+    return "; ".join(parts)
+
+
 def _warn_plugin(fn, kind: str, e: Exception) -> None:
     """A plugin bug is a warning, never a core crash."""
     print(f"warning: {kind} plugin {_plugin_name(fn)} failed "
@@ -578,6 +601,17 @@ def _run_cli(argv: list[str] | None = None) -> int:
     log = _Log(args.verbose)
     resolver = PassResolver(args.askpass)
     ctx = RunContext(args=args, argv=argv, resolver=resolver, log=log)
+
+    # fail before any collection (and before any sudo prompt): without an
+    # endpoint there is nowhere to send the log, and no default is assumed
+    probe = load_config(base_url=args.base_url, model=args.model,
+                        api_key=args.api_key, provider=args.provider)
+    if not probe.base_url:
+        print("error: no LLM endpoint configured — run `dmesg-agent config use "
+              "<provider>`, set DMESG_AGENT_BASE_URL, or pass --base-url "
+              "(a diagnosis sends the whole kernel log to that endpoint)",
+              file=sys.stderr)
+        return 2
 
     # [1/5] data source: optional source plugins, then the core live/plain-file source
     try:
@@ -693,7 +727,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
         if ctx.known_cases and ctx.result is not None \
                 and ctx.result.get("inconclusive_concerns"):
             ids = ", ".join(f"#{kc['case_id']}" for kc in ctx.known_cases)
-            log("[5/5]", f"fast path: skipping deep verification (confirmed {ids})")
+            log("[5/5]", f"library match {ids} injected as context; "
+                         "deep verification still runs")
         deep_hooks = registry.get("deep")
         if deep_hooks:
             try:
@@ -703,7 +738,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
             except Exception as e:
                 _warn_plugin(deep_hooks[0], "deep", e)
         elif ctx.result is not None and not args.no_deep and ctx.executor is not None \
-                and ctx.result.get("inconclusive_concerns") and not ctx.known_cases:
+                and ctx.result.get("inconclusive_concerns"):
             log("[5/5]", "deep-verification plugin not installed; "
                          "leaving open questions unresolved")
     except LLMError as e:
@@ -718,6 +753,9 @@ def _run_cli(argv: list[str] | None = None) -> int:
         if ctx.facts:
             ctx.result["facts"] = ctx.facts
         ctx.summary = verify_result(ctx.result, ctx.corpus)
+        # unverified conclusions must not reach the case library, the archive or
+        # the report as confirmed findings
+        ctx.verify = enforce_verification(ctx.result)
     else:
         ctx.summary = VerifySummary()
     for post in registry.get("post"):
@@ -776,7 +814,15 @@ def _run_cli(argv: list[str] | None = None) -> int:
                 print("warning: HTML renderer failed; --html skipped", file=sys.stderr)
             else:
                 print(f"HTML report written to {path}", file=sys.stderr)
-    return 0 if ctx.result is not None else 4
+    if ctx.result is None:
+        return 4
+    unverified = _unverified_report(ctx.result)
+    if unverified:
+        print(f"warning: {unverified} — read the report; exit 5 means the model's "
+              f"conclusions were not fully backed by verbatim evidence",
+              file=sys.stderr)
+        return 5
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:

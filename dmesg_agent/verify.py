@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import bisect
 import re
 from dataclasses import dataclass
 
 # strip leading bracketed prefixes such as [timestamp] / [drm]
 _TS_RE = re.compile(r"^\s*(\[[^\]]*\]\s*)+")
+
+# A quote may be a truncated fragment of a real line, but the fragment must come
+# FROM the corpus. Containment is deliberately one-directional: the reverse
+# direction ("a real line appears somewhere inside the quote") let a fabricated
+# sentence pass as evidence whenever it embedded one real >=12-char line.
+MIN_CONTAINMENT = 12
 
 
 @dataclass
@@ -30,24 +37,63 @@ def _match(quote_norm: str, line_norm: str) -> bool:
         return False
     if quote_norm == line_norm:
         return True
-    # the model may truncate/extend a quote, so allow one-way containment
-    # (very short quotes must match exactly, to avoid false positives)
-    if len(quote_norm) >= 12:
-        return quote_norm in line_norm or line_norm in quote_norm
-    return False
+    # the model may truncate a quote, so a long enough quote may be a fragment
+    # of a real line — never the other way round
+    return len(quote_norm) >= MIN_CONTAINMENT and quote_norm in line_norm
+
+
+class Corpus:
+    """Normalized corpus plus a joined view, so a quote may span consecutive lines."""
+
+    def __init__(self, lines: list[str]):
+        self.lines = [normalize(line) for line in lines]
+        offsets: list[int] = []
+        pos = 0
+        for line in self.lines:
+            offsets.append(pos)
+            pos += len(line) + 1
+        self._offsets = offsets
+        self._joined = " ".join(self.lines)
+
+    def __len__(self) -> int:
+        return len(self.lines)
+
+    def find(self, quote_norm: str, lo: int = 1, hi: int | None = None) -> int | None:
+        """1-based number of the line the quote starts on, or None if absent."""
+        if not quote_norm or not self.lines:
+            return None
+        lo = max(1, lo)
+        hi = len(self.lines) if hi is None else min(hi, len(self.lines))
+        for n in range(lo, hi + 1):
+            if _match(quote_norm, self.lines[n - 1]):
+                return n
+        if len(quote_norm) < MIN_CONTAINMENT or lo > hi:
+            return None
+        # a quote may span consecutive lines (a two-line call trace, a message
+        # and its continuation): search the joined view and map the offset back
+        idx = self._joined.find(quote_norm, self._offsets[lo - 1])
+        while idx != -1:
+            n = bisect.bisect_right(self._offsets, idx)  # 1-based start line
+            if n <= hi:
+                return n
+            idx = self._joined.find(quote_norm, idx + 1)
+        return None
+
+
+def _dicts(items) -> list[dict]:
+    """The dict entries of a model-provided list (None/junk entries are dropped)."""
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
 
 
 def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
     """Mutates result in place: tags each evidence entry with verified / actual_line."""
     summary = VerifySummary()
-    norm_all = [normalize(line) for line in log_lines]
-    for finding in result.get("findings", []):
-        if not isinstance(finding, dict):
-            continue
+    corpus = Corpus(log_lines)
+    for finding in _dicts(result.get("findings")):
         any_verified = False
-        for ev in finding.get("evidence", []):
-            if not isinstance(ev, dict):
-                continue
+        for ev in _dicts(finding.get("evidence")):
             summary.total += 1
             quote = normalize(str(ev.get("quote", "")))
             claimed = ev.get("line")
@@ -59,18 +105,11 @@ def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
             if claimed is not None:
                 try:
                     c = int(claimed)
-                    window = range(max(1, c - 5), min(len(norm_all), c + 5) + 1)
-                    for n in window:
-                        if _match(quote, norm_all[n - 1]):
-                            found_at = n
-                            break
+                    found_at = corpus.find(quote, c - 5, c + 5)
                 except (TypeError, ValueError):
                     pass
             if found_at is None:
-                for idx, ln in enumerate(norm_all):
-                    if _match(quote, ln):
-                        found_at = idx + 1
-                        break
+                found_at = corpus.find(quote)
 
             ev["verified"] = found_at is not None
             if found_at is not None:
@@ -84,25 +123,72 @@ def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
                     ev["actual_line"] = found_at
         finding["evidence_verified"] = any_verified
 
-    for c in result.get("inconclusive_concerns", []):
-        if not isinstance(c, dict):
-            continue
-        for ev in c.get("evidence", []):
-            if not isinstance(ev, dict):
-                continue
+    for c in _dicts(result.get("inconclusive_concerns")):
+        for ev in _dicts(c.get("evidence")):
             summary.total += 1
-            quote = normalize(str(ev.get("quote", "")))
-            found = next((n for n, ln in enumerate(norm_all, 1) if _match(quote, ln)), None)
+            found = corpus.find(normalize(str(ev.get("quote", ""))))
             ev["verified"] = found is not None
-            if found:
+            if found is not None:
                 summary.passed += 1
 
-    for d in result.get("dismissed_concerns", []):
-        if not isinstance(d, dict):
-            continue
+    for d in _dicts(result.get("dismissed_concerns")):
         summary.total += 1
         quote = normalize(str(d.get("counter_evidence_quote", "")))
-        d["quote_verified"] = any(_match(quote, ln) for ln in norm_all) if quote else False
+        d["quote_verified"] = bool(quote) and corpus.find(quote) is not None
         if d["quote_verified"]:
             summary.passed += 1
     return summary
+
+
+def _as_concern(item: dict, kind: str) -> dict:
+    """Re-shape an unverified conclusion as an open question (never a verdict)."""
+    if kind == "finding":
+        reason = "demoted: none of the quoted evidence could be verified against the data"
+    else:
+        reason = "reverted: the dismissal had no verifiable counter-evidence quote"
+    concern = {
+        "title": item.get("title", ""),
+        "subsystem": item.get("subsystem", ""),
+        "estimated_severity": item.get("severity") or item.get("estimated_severity") or "medium",
+        "signal_reason": reason,
+        "hypothesis": item.get("root_cause_hypothesis") or item.get("hypothesis", ""),
+        "verification_question": ("re-quote the supporting lines verbatim from the data, "
+                                  "or collect the data that proves this"),
+        "evidence": item.get("evidence") or [],
+        "unverified": kind,
+    }
+    if item.get("deep_dive"):
+        concern["deep_dive"] = item["deep_dive"]
+    return concern
+
+
+def enforce_verification(result: dict) -> dict:
+    """Give verification teeth: an unverified conclusion is not a conclusion.
+
+    A finding whose evidence could not be verified moves out of the confirmed
+    tier into inconclusive_concerns; a dismissal without a verifiable
+    counter-quote moves back to inconclusive_concerns. Returns the counts and
+    records them under result["verification"].
+    """
+    demoted = [f for f in _dicts(result.get("findings"))
+               if f.get("evidence_verified") is False]
+    reverted = [d for d in _dicts(result.get("dismissed_concerns"))
+                if d.get("quote_verified") is False]
+    if demoted:
+        result["findings"] = [f for f in result.get("findings") or []
+                              if not (isinstance(f, dict) and f.get("evidence_verified") is False)]
+        concerns = result.get("inconclusive_concerns")
+        if not isinstance(concerns, list):
+            concerns = result["inconclusive_concerns"] = []
+        concerns.extend(_as_concern(f, "finding") for f in demoted)
+    if reverted:
+        result["dismissed_concerns"] = [d for d in result.get("dismissed_concerns") or []
+                                        if not (isinstance(d, dict)
+                                                and d.get("quote_verified") is False)]
+        concerns = result.get("inconclusive_concerns")
+        if not isinstance(concerns, list):
+            concerns = result["inconclusive_concerns"] = []
+        concerns.extend(_as_concern(d, "dismissal") for d in reverted)
+    enforcement = {"demoted_findings": len(demoted), "reverted_dismissals": len(reverted)}
+    result["verification"] = enforcement
+    return enforcement

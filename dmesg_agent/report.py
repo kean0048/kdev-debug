@@ -71,6 +71,26 @@ def collect_actions(result: dict, limit: int = 4) -> list[str]:
     return actions
 
 
+def unverified_notice(result: dict | None) -> list[str]:
+    """Lines warning that the model output was not fully backed by evidence."""
+    if not isinstance(result, dict):
+        return []
+    ver = result.get("verification") or {}
+    errors = result.get("validation_errors") or []
+    lines = []
+    if ver.get("demoted_findings"):
+        lines.append(f"**{ver['demoted_findings']} finding(s) were demoted to open questions: "
+                     "none of their evidence could be verified against the data.**")
+    if ver.get("reverted_dismissals"):
+        lines.append(f"**{ver['reverted_dismissals']} dismissal(s) were reverted: they had no "
+                     "verifiable counter-evidence quote.**")
+    if errors:
+        lines.append(f"**The model broke the evidence contract {len(errors)} time(s) even after "
+                     "the retry; treat every conclusion below as unverified.**")
+        lines.extend(f"  - {_esc(e)}" for e in errors[:5])
+    return lines
+
+
 def build_verdict(result: dict | None, summary: VerifySummary) -> dict:
     """Result-first headline data shared by the Markdown box, brief and HTML."""
     if result is None:
@@ -78,6 +98,7 @@ def build_verdict(result: dict | None, summary: VerifySummary) -> dict:
                 "top": [], "actions": [], "chips": ["see raw output"]}
     findings = [f for f in (result.get("findings") or []) if isinstance(f, dict)]
     sevs = [_finding_sev(f) for f in findings]
+    tainted = bool(unverified_notice(result))
     if "critical" in sevs:
         health = "CRITICAL"
     elif "high" in sevs:
@@ -88,6 +109,9 @@ def build_verdict(result: dict | None, summary: VerifySummary) -> dict:
         health = "UNKNOWN"
     else:
         health = "OK"
+    if tainted:
+        # an unverified run must never read as a clean bill of health
+        health = "UNVERIFIED"
 
     risk_text = " ".join(
         " ".join(str(f.get(k, "")) for k in ("title", "severity_explanation",
@@ -111,6 +135,8 @@ def build_verdict(result: dict | None, summary: VerifySummary) -> dict:
 
     chips = []
     chips.append(f"evidence {summary.rate} verified" if summary.total else "no evidence quotes")
+    if tainted:
+        chips.append("⚠ unverified output")
     deep = sum(1 for f in findings if f.get("deep_confirmed"))
     if deep:
         chips.append(f"deep-verified {deep}")
@@ -184,6 +210,12 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
                (f" ({summary.line_mismatch} with an off-by-N line number; content confirmed)"
                 if summary.line_mismatch else ""))
     out.append("")
+
+    notice = unverified_notice(result)
+    if notice:
+        out.append("> ⚠ " + notice[0])
+        out.extend(f"> {line}" for line in notice[1:])
+        out.append("")
 
     if result is not None and result.get("_repaired_truncation"):
         out.append("> ⚠ The model output was truncated and the JSON was auto-repaired; "
@@ -291,6 +323,9 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
         for i, c in enumerate(inconclusives, 1):
             est = SEVERITY.get(str(c.get("estimated_severity", "")).lower(), str(c.get("estimated_severity", "?")))
             out.append(f"### {i}. {est}? | {c.get('title', '')}")
+            if c.get("unverified"):
+                out.append(f"- ⚠ **Not a conclusion: this was a {c['unverified']} whose evidence "
+                           "could not be verified against the data.**")
             out.append(f"- Subsystem: {c.get('subsystem', '?')}")
             out.append(f"- Signal: {c.get('signal_reason', '(none)')}")
             out.append(f"- Hypothesis: {c.get('hypothesis', '(none)')}")
@@ -367,10 +402,17 @@ def render_brief(result: dict | None, bundle: RawBundle, summary: VerifySummary)
            render_verdict_box(verdict), "```", ""]
     out.append(f"- Source: `{bundle.source}`  Kernel: {bundle.kernel_version}  "
                f"Distro: {bundle.distro}")
+    out.append(f"- Evidence verification: {summary.rate} quotes passed verbatim matching"
+               if summary.total else "- Evidence verification: no evidence quoted")
     out.append("")
     if result is None:
         out.append("> ⚠ No parseable model result — run without `--brief` or use `--json`.")
     else:
+        notice = unverified_notice(result)
+        if notice:
+            out.append("> ⚠ " + notice[0])
+            out.extend(f"> {line}" for line in notice[1:])
+            out.append("")
         findings = [f for f in (result.get("findings") or []) if isinstance(f, dict)]
         if findings:
             out.append("| # | Severity | Issue | Subsystem | Root cause |")
@@ -390,7 +432,8 @@ def render_brief(result: dict | None, bundle: RawBundle, summary: VerifySummary)
         if inconclusives:
             out.append("**Open questions:**")
             for c in inconclusives[:5]:
-                out.append(f"- {_esc(c.get('title', ''))} — needed: "
+                tag = " ⚠ unverified" if c.get("unverified") else ""
+                out.append(f"- {_esc(c.get('title', ''))}{tag} — needed: "
                            f"{_esc(_short(c.get('verification_question', ''), 100))}")
             out.append("")
     out.append("---")
@@ -409,6 +452,7 @@ _ANSI = {
     "HEALTH: WARNING": "\x1b[1;33m",
     "HEALTH: ATTENTION": "\x1b[33m",
     "HEALTH: UNKNOWN": "\x1b[1;35m",
+    "HEALTH: UNVERIFIED": "\x1b[1;31m",
     "HEALTH: OK": "\x1b[1;32m",
     "HEALTH: NO DATA": "\x1b[1;35m",
     "DO NOW": "\x1b[1m",

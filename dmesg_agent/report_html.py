@@ -10,7 +10,7 @@ from __future__ import annotations
 from html import escape
 
 from .collectors.base import RawBundle
-from .report import SEV_RANK, _footer, build_verdict
+from .report import SEV_RANK, _footer, build_verdict, unverified_notice
 from .triage import Block
 from .verify import VerifySummary
 
@@ -34,6 +34,10 @@ h3 { font-size: 16px; margin: 0 0 8px; }
 .banner.attention { background: #fffaeb; border-color: #fedf89; color: #7a2e0e; }
 .banner.ok { background: #ecfdf3; border-color: #75e0a7; color: #054f31; }
 .banner.unknown, .banner.no-data { background: #f4f3ff; border-color: #d9d6fe; color: #3e1c96; }
+.banner.unverified { background: #fef3f2; border-color: #fda29b; color: #7a271a; }
+.notice { border: 1px solid #fda29b; background: #fef3f2; color: #7a271a;
+          border-radius: 12px; padding: 12px 16px; margin: 16px 0; }
+.notice p { margin: 4px 0; }
 .banner ol { margin: 8px 0 0; padding-left: 22px; }
 .banner li { margin: 3px 0; }
 .actions-title { font-weight: 700; margin-top: 12px; }
@@ -271,6 +275,11 @@ def render_html(result: dict | None, bundle: RawBundle, summary: VerifySummary,
     pipeline.append("evidence check")
     out.append(f'<div class="meta">Pipeline: {_e(" → ".join(pipeline))} · '
                f"evidence verified {_e(rate)}</div>")
+
+    notice = unverified_notice(result)
+    if notice:
+        out.append('<div class="notice"><p>⚠ ' + _e(notice[0]) + "</p>"
+                   + "".join(f"<p>{_e(line)}</p>" for line in notice[1:]) + "</div>")
 
     if result is None:
         out.append('<h2>Raw model output</h2><pre>' + _e(raw_text.strip() or "(empty)") + "</pre>")

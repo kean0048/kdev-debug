@@ -9,15 +9,15 @@ from .collectors.base import RawBundle
 from .llm import parse_json_response
 from .playbooks import run_deep
 from .prompts import build_messages, build_verdict_messages, feedback_message
-from .verify import _match, normalize
+from .verify import Corpus, normalize
 
 
-def _quote_exists(quote: str, norm_lines: list[str]) -> bool:
+def _quote_exists(quote: str, corpus: Corpus) -> bool:
     q = normalize(str(quote))
-    return bool(q) and any(_match(q, ln) for ln in norm_lines)
+    return bool(q) and corpus.find(q) is not None
 
 
-def _check_evidences(items: list, field: str, label: str, norm_lines: list[str], errors: list[str]) -> None:
+def _check_evidences(items: list, field: str, label: str, corpus: Corpus, errors: list[str]) -> None:
     for i, item in enumerate(items):
         if not isinstance(item, dict):
             errors.append(f"{label}[{i}] must be an object")
@@ -29,11 +29,22 @@ def _check_evidences(items: list, field: str, label: str, norm_lines: list[str],
             errors.append(f"{label}[{i}] is missing evidence: every conclusion or suspicion must carry verbatim log evidence")
         for j, ev in enumerate(evs):
             q = ev.get("quote", "") if isinstance(ev, dict) else ""
-            if not _quote_exists(q, norm_lines):
+            if not _quote_exists(q, corpus):
                 errors.append(
                     f"{label}[{i}].evidence[{j}] quote was not found verbatim in the original log; "
                     f"copy it verbatim from the provided data or remove it: {str(q)[:80]!r}"
                 )
+            line = ev.get("line") if isinstance(ev, dict) else None
+            if line is not None:
+                try:
+                    n = int(line)
+                except (TypeError, ValueError):
+                    errors.append(f"{label}[{i}].evidence[{j}] line must be an integer "
+                                  f"line number, got {line!r}")
+                    continue
+                if not 1 <= n <= len(corpus):
+                    errors.append(f"{label}[{i}].evidence[{j}] line {n} is outside the "
+                                  f"{len(corpus)}-line corpus")
         if field and not str(item.get(field, "")).strip():
             errors.append(f"{label}[{i}] is missing {field} (a required field of the three-tier routing)")
 
@@ -62,13 +73,13 @@ def validate_analysis(result: dict, corpus_lines: list[str],
     targeted retry instead of trusting a silent omission.
     """
     errors: list[str] = []
-    norm = [normalize(line) for line in corpus_lines]
+    corpus = Corpus(corpus_lines)
     if not str(result.get("summary", "")).strip():
         errors.append("missing summary")
     if not isinstance(result.get("findings"), list):
         errors.append("findings must be an array (may be empty)")
     else:
-        _check_evidences(result["findings"], "", "findings", norm, errors)
+        _check_evidences(result["findings"], "", "findings", corpus, errors)
         for i, f in enumerate(result["findings"]):
             if not isinstance(f, dict):
                 continue
@@ -88,9 +99,9 @@ def validate_analysis(result: dict, corpus_lines: list[str],
         errors.append("inconclusive_concerns must be an array (may be empty)")
     else:
         _check_evidences(result["inconclusive_concerns"], "verification_question",
-                         "inconclusive_concerns", norm, errors)
+                         "inconclusive_concerns", corpus, errors)
     for i, d in enumerate(result.get("dismissed_concerns") or []):
-        if not isinstance(d, dict) or not _quote_exists(d.get("counter_evidence_quote", ""), norm):
+        if not isinstance(d, dict) or not _quote_exists(d.get("counter_evidence_quote", ""), corpus):
             errors.append(
                 f"dismissed_concerns[{i}] must give counter_evidence_quote (a verbatim counter-quote "
                 f"from the log); never dismiss without evidence — move it to inconclusive instead"
@@ -124,6 +135,7 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
                           known_issues_text=known_issues_text,
                           memory_text=memory_text)
     result, answer = None, ""
+    errors: list[str] = ["output is not a valid JSON object"]
     for attempt in range(retries + 1):
         cb = make_stream(f"analysis attempt {attempt + 1}") if make_stream else None
         answer = client.chat(msgs, stream_cb=cb)
@@ -135,6 +147,10 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
             return result, answer
         if attempt < retries:
             msgs += feedback_message(errors, answer)
+    # the retry budget is exhausted and the answer still breaks the contract:
+    # say so on the result instead of returning it as if it had passed
+    if isinstance(result, dict):
+        result["validation_errors"] = errors
     return result, answer
 
 
@@ -183,7 +199,7 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
             for ev in evidences:
                 corpus.extend(ev.output.splitlines())
             msgs = build_verdict_messages(c, collected_all, bundle)
-            verdict, answer = None, ""
+            verdict, answer, errors = None, "", []
             for attempt in range(2):
                 cb = make_stream(f"verdict: {c.get('title', '')[:40]}"
                                  + (f" (round {rnd})" if rnd > 1 else "")) if make_stream else None
@@ -198,7 +214,13 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
                 "round": rnd,
                 "commands": [e.cmd for e in evidences],
                 "verdict": (verdict or {}).get("verdict", "failed"),
+                "errors": errors,
             })
+            if errors:
+                # a verdict that never passed validation is not a verdict: it is
+                # never merged, however confident it sounds
+                verdict = None
+                break
             if verdict is not None and verdict.get("verdict") in ("confirmed", "dismissed"):
                 break
             if verdict is None or verdict.get("verdict") != "inconclusive":
@@ -206,7 +228,10 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
         outcome["rounds"] += max(used_rounds, 1)
         if verdict is None or verdict.get("verdict") not in ("confirmed", "dismissed", "inconclusive"):
             outcome["skipped"] += 1
+            last_errors = rounds_log[-1].get("errors") if rounds_log else []
             c["deep_dive"] = {"status": "failed", "rounds": rounds_log,
+                              "reason": ("the verdict failed validation and was discarded: "
+                                         + "; ".join(last_errors[:3])) if last_errors else "",
                               "collected": [e.as_dict() for e in collected_all]}
             continue
 
@@ -223,19 +248,19 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
                 "severity": verdict.get("updated_severity", c.get("estimated_severity", "medium")),
                 "severity_explanation": verdict.get("reason", ""),
                 "root_cause_hypothesis": verdict.get("updated_root_cause", c.get("hypothesis", "")),
-                "evidence": verdict.get("evidence", c.get("evidence", [])),
+                "evidence": verdict.get("evidence") or c.get("evidence") or [],
                 "causal_chain": c.get("signal_reason", ""),
-                "next_steps": verdict.get("next_steps", []),
+                "next_steps": verdict.get("next_steps") or [],
                 "deep_confirmed": True,
                 "deep_dive": verdict,
             }
             result.setdefault("findings", []).append(finding)
         elif v == "dismissed":
-            evs = verdict.get("evidence") or []
-            quote = str(evs[0].get("quote", "")) if evs and isinstance(evs[0], dict) else str(verdict.get("reason", ""))
+            # validated above, so a dismissal always carries a verbatim quote
+            evs = [e for e in (verdict.get("evidence") or []) if isinstance(e, dict)]
             result.setdefault("dismissed_concerns", []).append({
                 "title": c.get("title", ""),
-                "counter_evidence_quote": quote,
+                "counter_evidence_quote": str(evs[0].get("quote", "")) if evs else "",
                 "why_not_a_problem": verdict.get("reason", ""),
                 "deep_dismissed": True,
                 "deep_dive": verdict,
@@ -246,7 +271,6 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
 
     result["deep_dive_summary"] = {"attempted": min(len(concerns), max_concerns), **outcome}
     return result, corpus
-    return result
 
 
 def validate_verdict(verdict: dict | None, corpus_lines: list[str]) -> list[str]:
@@ -255,7 +279,7 @@ def validate_verdict(verdict: dict | None, corpus_lines: list[str]) -> list[str]
     errors: list[str] = []
     if verdict.get("verdict") not in ("confirmed", "dismissed", "inconclusive"):
         errors.append('the verdict field must be one of "confirmed"/"dismissed"/"inconclusive"')
-    norm = [normalize(line) for line in corpus_lines]
+    corpus = Corpus(corpus_lines)
     evs = verdict.get("evidence") or []
     if verdict.get("verdict") in ("confirmed", "dismissed") and not evs:
         errors.append("confirmed/dismissed must provide evidence (verbatim quotes from the original log or collected output)")
@@ -267,7 +291,7 @@ def validate_verdict(verdict: dict | None, corpus_lines: list[str]) -> list[str]
             errors.append("a confirmed verdict must set updated_severity to critical/high/medium/low")
     for j, ev in enumerate(evs):
         q = ev.get("quote", "") if isinstance(ev, dict) else ""
-        if not _quote_exists(q, norm):
+        if not _quote_exists(q, corpus):
             errors.append(
                 f"evidence[{j}] quote was not found verbatim in the original log or collected output: {str(q)[:80]!r}"
             )
