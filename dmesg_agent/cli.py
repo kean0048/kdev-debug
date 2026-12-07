@@ -49,6 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument("--file", metavar="PATH", help="analyze an offline log: dmesg/kern.log "
                         "(.gz, '-' for stdin), journalctl -o json/export, nvidia-bug-report.log[.gz], "
                         "or a sosreport tarball (.tar/.tar.gz/.tar.xz)")
+    src.add_argument("--bundle", metavar="DIR", help="analyze a whole issue report: a directory "
+                        "holding several artifacts (boot log, failing-resume log, sosreports from "
+                        "different kernel/driver versions) plus optional issue.json/description.txt/"
+                        "comments.txt. The largest log drives triage; the rest join the evidence "
+                        "corpus tagged with their detected kernel/NVIDIA/BIOS version")
     p.add_argument("input", nargs="?", metavar="LOG",
                    help="offline log/package path (shorthand for --file)")
     p.add_argument("--issue", metavar="PATH", help="a text file with the reporter's problem "
@@ -521,7 +526,8 @@ def _render_markdown(ctx: RunContext) -> str:
                   raw_text=ctx.answer, prefetch_used=bool(ctx.prefetch_text),
                   deep_used=ctx.deep_used, source_text=ctx.source_text,
                   srcmap_version=ctx.srcmap_version, scan_used=bool(ctx.scan_text),
-                  scan_text=ctx.scan_text, changes_text=ctx.changes_text)
+                  scan_text=ctx.scan_text, changes_text=ctx.changes_text,
+                  matrix_text=ctx.matrix_text)
 
 
 def _plugin_name(fn) -> str:
@@ -596,6 +602,11 @@ def _run_cli(argv: list[str] | None = None) -> int:
             print("error: give the log path either positionally or with "
                   "--file, not both", file=sys.stderr)
             return 2
+        if args.bundle:
+            print("error: a positional LOG path is a single offline log; use "
+                  "--bundle only for a directory of artifacts, not with a path argument",
+                  file=sys.stderr)
+            return 2
         args.file = args.input
     registry = plugin_framework.load_plugins()
     log = _Log(args.verbose)
@@ -615,7 +626,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
 
     # [1/5] data source: optional source plugins, then the core live/plain-file source
     try:
-        if args.file:
+        if args.file or args.bundle:
             for source in registry.get("source"):
                 try:
                     if source(ctx):
@@ -625,6 +636,11 @@ def _run_cli(argv: list[str] | None = None) -> int:
                 except Exception as e:
                     _warn_plugin(source, "source", e)
             if ctx.bundle is None:
+                if args.bundle:
+                    raise CollectError(
+                        f"--bundle {args.bundle} was not claimed by any source plugin; "
+                        f"the issue-bundle plugin (plugins/source_bundle.py) is not "
+                        f"installed — restore it or point --file at a single log")
                 if args.file != "-" and tarfile.is_tarfile(args.file):
                     raise CollectError(
                         f"{args.file} is a tarball but no source plugin claimed it; "
@@ -723,6 +739,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
             facts_text=ctx.facts_text, issue_text=ctx.issue_text,
             known_issues_text=ctx.known_issues_text,
             memory_text=ctx.memory_text,
+            matrix_text=ctx.matrix_text,
             required_signals=required_signals)
         if ctx.known_cases and ctx.result is not None \
                 and ctx.result.get("inconclusive_concerns"):

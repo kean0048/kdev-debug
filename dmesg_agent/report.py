@@ -6,6 +6,7 @@ import re
 
 from . import __version__
 from .collectors.base import RawBundle
+from .collectors.bundle import render_bundle_provenance
 from .logutil import get_logger
 from .triage import Block
 from .verify import VerifySummary
@@ -194,7 +195,7 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
            blocks: list[Block], raw_text: str = "", prefetch_used: bool = False,
            deep_used: bool = False, source_text: str = "", srcmap_version: str = "",
            scan_used: bool = False, scan_text: str = "",
-           changes_text: str = "") -> str:
+           changes_text: str = "", matrix_text: str = "") -> str:
     verdict = build_verdict(result, summary)
     out: list[str] = ["# dmesg AI diagnosis report", "", "```text",
                       render_verdict_box(verdict), "```", ""]
@@ -305,6 +306,8 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
             if f.get("severity_explanation"):
                 out.append(f"- Severity rationale: {f['severity_explanation']}")
             out.append(f"- Root-cause hypothesis: {f.get('root_cause_hypothesis', '(none)')}")
+            if f.get("attribution"):
+                out.append(f"- 🧭 Component attribution: {f['attribution']}")
             out.extend(_evidence_table(f.get("evidence", [])))
             if f.get("causal_chain"):
                 out.append(f"\n- Causal chain: {f['causal_chain']}")
@@ -378,6 +381,15 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
     if scan_text:
         out.append("## Appendix: proactive system scan / forensics data\n")
         out.append(scan_text)
+        out.append("")
+
+    if matrix_text:
+        out.append("## Appendix: cross-version signature matrix\n")
+        provenance = render_bundle_provenance(bundle)
+        if provenance:
+            out.append(provenance)
+            out.append("")
+        out.append(matrix_text)
         out.append("")
 
     if source_text:

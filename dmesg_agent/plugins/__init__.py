@@ -55,6 +55,7 @@ class RunContext:
     executor: Any = None
     bundle: Any = None
     offline_sources: list[tuple[str, str]] = field(default_factory=list)
+    bundle_members: list = field(default_factory=list)  # collectors.bundle.BundleMember
 
     lines: list[str] = field(default_factory=list)
     blocks: list = field(default_factory=list)
@@ -77,6 +78,7 @@ class RunContext:
     memory_meta: dict = field(default_factory=dict)
     facts: list[dict] = field(default_factory=list)
     facts_text: str = ""
+    matrix_text: str = ""
 
     host: str = ""
     run_uuid: str = ""

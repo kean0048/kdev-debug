@@ -34,6 +34,7 @@ Hard rules:
 10. A concrete failure event is not erased by a successful fallback or retry: firmware load failed with error then an older image loaded, a device reset recovered, a service restarted cleanly — the log still shows a degraded/missing configuration. Report such states at their impact (usually medium) as a finding, or as an inconclusive concern when the impact is unknown; do not dismiss them as benign merely because the system kept running.
 11. Use this L1 subsystem taxonomy exactly (lowercase names): storage, memory, gpu, network, hardware, usb, thermal, locking, firmware, power, service, userspace, disk-space, package, net-config, security, performance. Routing hints: ENOSPC / no space left / filesystem full → disk-space; EDAC / ECC / machine check / PCIe AER → hardware (corrected or uncorrected ECC means a failing DIMM — the device is hardware even though the errors concern RAM; "memory" is only for resource states: OOM kills, page allocation failures, fragmentation); systemd unit failures → service; dpkg/apt/rpm failures → package; hung task / lockup / RCU stall → locking; block or filesystem I/O errors → storage; NFS server not responding / link flaps → network; audit denials / SELinux / AppArmor → security.
 11a. A lost process is a confirmed failure of that process and never benign: a `traps:` fault, a segfault or general protection fault naming a process, a "Core dumped"/systemd-coredump line, or an OOM "Killed process" line (memory pressure easing afterwards does not un-kill it). Report it as a finding (usually subsystem userspace) whose root_cause_hypothesis may blame the kernel or a driver — do not dismiss the crash itself as benign, and do not fold it away by calling it a "system-wide kernel fault": the crashing process, the dump and the suspected cause belong in one finding.
+11b. When the data distinguishes which component owns a defect (an out-of-tree driver vs the kernel vs firmware/BIOS vs userspace), set finding.attribution. A signature that appears only on certain driver versions and never on others (see the [Cross-version signature matrix]) points at the driver; one tied to kernel versions points at the kernel. Attribution is a hypothesis label, not evidence — never invent a version dependency the matrix/logs do not show, and omit the field when ownership is unclear.
 12. Output exactly one JSON object — no prose, no markdown fences.
 
 JSON schema:
@@ -43,6 +44,7 @@ JSON schema:
     {
       "title": "issue title",
       "subsystem": "one L1 taxonomy name (e.g. storage, memory, hardware, disk-space, service)",
+      "attribution": "OPTIONAL: one of driver|kernel|firmware|bios|userspace|hardware|platform|unknown followed by ' — ' and a one-line reason (which component owns the defect and what in the data says so). Use it when the evidence or the [Cross-version signature matrix] distinguishes components; omit it when ownership is not established.",
       "severity": "critical|high|medium|low",
       "severity_explanation": "trigger scenario and resulting impact",
       "root_cause_hypothesis": "root-cause hypothesis and reasoning",
@@ -77,7 +79,7 @@ USER_TEMPLATE = """[Source] {source}
 [Distro] {distro}
 [System context]
 {context}
-{scan}{issue}{history}{known_issues}{memory}{facts}{prefetch}{source_ctx}
+{scan}{matrix}{issue}{history}{known_issues}{memory}{facts}{prefetch}{source_ctx}
 Below are preselected suspicious log segments. Each line is formatted as `line_number: original text`, where line_number is the true line number in the original log:
 
 {blocks}
@@ -106,7 +108,7 @@ def build_messages(bundle: RawBundle, blocks_text: str, prefetch_text: str = "",
                    source_text: str = "", scan_text: str = "",
                    history_text: str = "", facts_text: str = "",
                    issue_text: str = "", known_issues_text: str = "",
-                   memory_text: str = "") -> list[dict]:
+                   memory_text: str = "", matrix_text: str = "") -> list[dict]:
     context = json.dumps(bundle.extra_context, ensure_ascii=False, indent=2) if bundle.extra_context else "(none)"
     prefetch = f"[Prefetched system state]\n{prefetch_text}\n" if prefetch_text else ""
     scan = (f"[Proactive system scan — problems that do not appear in the kernel log]\n"
@@ -138,12 +140,19 @@ def build_messages(bundle: RawBundle, blocks_text: str, prefetch_text: str = "",
              f"{facts_text}\n"
              f"These facts are authoritative; do not contradict them. Use them to anchor "
              f"severity, victim processes and device identity.\n") if facts_text else ""
+    matrix = (f"[Cross-version signature matrix — computed across the bundle's artifacts, "
+              f"NOT evidence]\n{matrix_text}\n"
+              f"Use it to decide WHICH component (driver / kernel / firmware / platform) the "
+              f"defect follows, and set finding.attribution accordingly. It is a lead: every "
+              f"evidence.quote must still come verbatim from the supplied logs. A signature "
+              f"present in all artifacts, or in only one with no clean comparison, does not "
+              f"by itself prove a version dependency.\n") if matrix_text else ""
     source_ctx = f"\n{source_text}\n" if source_text else ""
     user = USER_TEMPLATE.format(
         source=bundle.source, kernel=bundle.kernel_version, distro=bundle.distro,
-        context=context, scan=scan, issue=issue, history=history, known_issues=known,
-        memory=memory, facts=facts, prefetch=prefetch, source_ctx=source_ctx,
-        blocks=blocks_text,
+        context=context, scan=scan, matrix=matrix, issue=issue, history=history,
+        known_issues=known, memory=memory, facts=facts, prefetch=prefetch,
+        source_ctx=source_ctx, blocks=blocks_text,
     )
     return [
         {"role": "system", "content": SYSTEM_PROMPT},

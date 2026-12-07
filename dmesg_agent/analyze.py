@@ -50,6 +50,24 @@ def _check_evidences(items: list, field: str, label: str, corpus: Corpus, errors
 
 
 SEVERITIES = {"critical", "high", "medium", "low"}
+ATTRIBUTIONS = {"driver", "kernel", "firmware", "bios", "userspace",
+                "hardware", "platform", "unknown"}
+
+
+def _check_attribution(f: dict, i: int, errors: list[str]) -> None:
+    """attribution is an optional label; if present it must name a known component."""
+    if "attribution" not in f:
+        return
+    text = f.get("attribution")
+    if not isinstance(text, str) or not text.strip():
+        errors.append(f"findings[{i}] attribution must be a non-empty string "
+                      f"(component — reason) or omitted")
+        return
+    head = text.strip().split("—", 1)[0].split(":", 1)[0].split(None, 1)[0].strip().lower()
+    if head not in ATTRIBUTIONS:
+        errors.append(
+            f"findings[{i}] attribution must start with one of "
+            f"{'/'.join(sorted(ATTRIBUTIONS))}, got {text[:40]!r}")
 
 
 def _tier_text(result: dict) -> str:
@@ -95,6 +113,7 @@ def validate_analysis(result: dict, corpus_lines: list[str],
                     f"confirmed issue must come with an actionable fix/mitigation or a "
                     f"named follow-up; free-form prose in the summary is not enough"
                 )
+            _check_attribution(f, i, errors)
     if not isinstance(result.get("inconclusive_concerns"), list):
         errors.append("inconclusive_concerns must be an array (may be empty)")
     else:
@@ -123,6 +142,7 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
                  history_text: str = "", facts_text: str = "",
                  issue_text: str = "", known_issues_text: str = "",
                  memory_text: str = "",
+                 matrix_text: str = "",
                  required_signals: dict[str, tuple[str, ...]] | None = None
                  ) -> tuple[dict | None, str]:
     """First-pass analysis; on validation failure, feed the exact error list back
@@ -133,7 +153,7 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
                           history_text=history_text, facts_text=facts_text,
                           issue_text=issue_text,
                           known_issues_text=known_issues_text,
-                          memory_text=memory_text)
+                          memory_text=memory_text, matrix_text=matrix_text)
     result, answer = None, ""
     errors: list[str] = ["output is not a valid JSON object"]
     for attempt in range(retries + 1):
