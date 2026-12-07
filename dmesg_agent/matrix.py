@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from .collectors.bundle import BundleMember
 from .collectors.packages import load_offline_input
-from .triage import SIGNATURES
+from .triage import match_names
 
 MAX_ROWS = 24
 
@@ -27,9 +27,8 @@ def signature_presence(member: BundleMember) -> dict[str, int]:
         return {}
     counts: dict[str, int] = {}
     for line in pkg.bundle.dmesg_text.splitlines():
-        for name, pat in SIGNATURES:
-            if pat.search(line):
-                counts[name] = counts.get(name, 0) + 1
+        for name in match_names(line):
+            counts[name] = counts.get(name, 0) + 1
     return counts
 
 

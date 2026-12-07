@@ -89,6 +89,18 @@ SUPPRESS: dict[str, re.Pattern] = {
     "warning": re.compile(r"i8042: Warning: Keylock active", re.IGNORECASE),
 }
 
+
+def match_names(line: str) -> list[str]:
+    """Signature names this line triggers, after known-benign suppression.
+
+    Every consumer of the signatures (block selection, the cycle table, the
+    cross-version matrix) must go through here, or a suppressed line would
+    count as a fault in one table and not in another.
+    """
+    return [name for name, pat in SIGNATURES
+            if pat.search(line)
+            and not (name in SUPPRESS and SUPPRESS[name].search(line))]
+
 # Signals the analysis must address once triage selects them: name -> keywords
 # that show the model dealt with the signal somewhere (a finding, an
 # inconclusive concern, or a dismissal with a verbatim counter-quote).
@@ -180,9 +192,7 @@ def find_blocks(lines: list[str]) -> list[Block]:
     """Return suspicious segments sorted by line number and merged. If nothing matches, return a single whole-log block."""
     intervals: list[list] = []  # [start, end, [names]]
     for i, line in enumerate(lines):
-        names = [name for name, pat in SIGNATURES
-                 if pat.search(line)
-                 and not (name in SUPPRESS and SUPPRESS[name].search(line))]
+        names = match_names(line)
         if names:
             _push(intervals, max(0, i - CONTEXT), min(len(lines) - 1, i + CONTEXT), names)
     if not intervals:

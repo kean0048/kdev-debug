@@ -139,6 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kmatch-threshold", type=float, default=DEFAULT_FUZZY, metavar="F",
                    help=f"similarity threshold for similar-case recall (default {DEFAULT_FUZZY})")
     p.add_argument("--max-tokens", type=int, help="model output ceiling (default 32768)")
+    p.add_argument("--no-thinking", action="store_true",
+                   help="disable the model's reasoning mode on endpoints that support it "
+                        "(shorthand for extra_body "
+                        "'{\"chat_template_kwargs\":{\"enable_thinking\":false}}'); "
+                        "thinking output can overflow the token ceiling on a long log")
     p.add_argument("--provider", choices=provider_choices(),
                    help="LLM provider preset: local/vllm/ollama, deepseek, openai/gpt, "
                         "anthropic/claude, gemini, openrouter, custom")
@@ -152,6 +157,17 @@ def build_parser() -> argparse.ArgumentParser:
 
 _INT_KEYS = {"max_tokens", "timeout"}
 _FLOAT_KEYS = {"temperature"}
+
+
+def _apply_no_thinking(cfg) -> None:
+    """Turn the model's reasoning mode off on endpoints that expose it.
+
+    Merged into the existing extra_body rather than replacing it: an endpoint
+    may need other chat-template knobs alongside it.
+    """
+    kwargs = dict(cfg.extra_body.get("chat_template_kwargs") or {})
+    kwargs["enable_thinking"] = False
+    cfg.extra_body = {**cfg.extra_body, "chat_template_kwargs": kwargs}
 
 
 def _build_config_parser() -> argparse.ArgumentParser:
@@ -723,6 +739,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
                       provider=args.provider)
     if args.max_tokens:
         cfg.max_tokens = args.max_tokens
+    if args.no_thinking:
+        _apply_no_thinking(cfg)
     ctx.cfg = cfg
     ctx.run_uuid = new_run_uuid()
     ctx.client = RecordingClient(Client(cfg))

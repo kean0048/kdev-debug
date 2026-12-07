@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .triage import SIGNATURES
+from .triage import match_names
 
 _ENTRY = re.compile(r"PM:\s*(?:suspend|hibernation) entry", re.IGNORECASE)
 _EXIT = re.compile(r"PM:\s*(?:suspend|hibernation) exit", re.IGNORECASE)
@@ -62,7 +62,11 @@ def pair_cycles(lines: list[str]) -> list[Cycle]:
     cycles: list[Cycle] = []
     for n, entry in enumerate(entries):
         next_entry = entries[n + 1] if n + 1 < len(entries) else len(lines) + 1
-        exit_line = next((e for e in exits if e >= entry), None)
+        # the resume must belong to THIS cycle: an exit that only appears after
+        # the next suspend entry means this cycle never completed, and crediting
+        # it with the next cycle's exit would turn an unfinished resume into a
+        # "clean" row the model is told to cite as verifiable absence
+        exit_line = next((e for e in exits if entry <= e < next_entry), None)
         if exit_line is None:
             state = "incomplete"
             window_end = min(next_entry - 1, len(lines))
@@ -79,7 +83,7 @@ def pair_cycles(lines: list[str]) -> list[Cycle]:
             if i == entry or i == exit_line:
                 continue  # the PM markers themselves are not faults
             line = lines[i - 1]
-            names = [name for name, pat in SIGNATURES if pat.search(line)]
+            names = match_names(line)
             if not names:
                 continue
             state = "faulty" if exit_line is not None else state

@@ -2,7 +2,9 @@
 
 from dmesg_agent.analyze import validate_analysis
 from dmesg_agent.collectors.bundle import BundleMember
+from dmesg_agent.cycles import pair_cycles
 from dmesg_agent.matrix import attribution_hints, build_matrix, render_matrix
+from dmesg_agent.triage import find_blocks
 
 
 def _member(name, path, kernel, driver=""):
@@ -56,6 +58,21 @@ def test_matrix_inert_on_a_single_member(tmp_path):
     members = [_member("a.log", str(boot), "6.17", "595.99.02")]
     assert render_matrix(build_matrix(members), members) == ""
     assert attribution_hints(build_matrix(members), members) == []
+
+
+def test_suppressed_benign_line_counts_in_no_table(tmp_path):
+    """A known-benign line must be absent from blocks, cycles AND the matrix.
+
+    All three read the same signatures; if one of them skipped suppression the
+    model would be told to address a fault the other two say does not exist.
+    """
+    benign = "[    1.692627] i8042: Warning: Keylock active"
+    assert find_blocks([benign])[0].names == ["whole-log"]
+    assert pair_cycles(["[  100.0] PM: suspend entry (s2idle)", benign,
+                        "[  110.0] PM: suspend exit"])[0].state == "clean"
+    boot = tmp_path / "boot.log"
+    boot.write_text(benign + "\n[   2.0] normal line\n")
+    assert build_matrix([_member("boot.log", str(boot), "6.17")]) == {}
 
 
 def _finding(attribution=None):

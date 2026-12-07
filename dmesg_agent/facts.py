@@ -26,6 +26,20 @@ _RCU_STALL_RE = re.compile(r"\brcu\w*\b.*\bstall", re.I)
 _NVRM_ERR_RE = re.compile(r"NVRM:.*\b(NV_ERR_[A-Z0-9_]+)\b")
 _EDAC_RE = re.compile(r"EDAC MC\d+: (\d+) CE, (\d+) UE")
 
+# Fault classes that only show up on real machines — a dirty removable volume,
+# a device whose firmware/topology never loaded, a driver that cannot read its
+# own registers, a USB device that dropped off the bus. Each is a fact the model
+# must not contradict, and none of them is visible to the generic counters.
+_UNCLEAN_FS_RE = re.compile(
+    r"(\S+?)[- ]?fs \(([^)\s]+)\):.*(?:not properly unmounted|corrupt)", re.I)
+_UNCLEAN_BARE_RE = re.compile(r"Volume was not properly unmounted|Please run fsck", re.I)
+_FW_FAIL_RE = re.compile(
+    r"Direct firmware load for (\S+) failed|failed to load firmware|"
+    r"no suitable firmware found|Failed to open topology file:\s*(\S+)", re.I)
+_REG_TIMEOUT_RE = re.compile(r"Timeout reading (\S+) register", re.I)
+_USB_FAULT_RE = re.compile(r"\busb (\d+-\d+(?:\.\d+)*):\s*(?:USB disconnect|.*\berror\b)", re.I)
+_TS_PREFIX = re.compile(r"^\[\s*[\d.]+\]\s*")
+
 _SMART_DEV_RE = re.compile(r"^==\s*/dev/(\S+)")
 _SMART_HEALTH_RE = re.compile(r"SMART overall-health self-assessment test result:\s*(\S+)")
 _SMART_NVME_RE = re.compile(
@@ -49,6 +63,12 @@ def _fact(kind: str, key: str, value: str, line: int | None = None) -> dict:
     return {"kind": kind, "key": key, "value": value, "line": line}
 
 
+def _lead_component(line: str) -> str:
+    """The kernel component that printed the line: 'iwlwifi', 'sof_sdw', 'usb 3-3'…"""
+    stripped = _TS_PREFIX.sub("", line).strip()
+    return stripped.split()[0].rstrip(":") if stripped else ""
+
+
 def _bump(counter: dict, kind: str, line_no: int) -> None:
     entry = counter.setdefault(kind, [0, None])
     entry[0] += 1
@@ -67,6 +87,10 @@ def extract_facts(lines: list[str], collected_texts=()) -> list[dict]:
     counts: dict[str, list] = {}
     nvrm: dict[str, list] = {}  # NV_ERR code -> [count, first line]
     edac: list = [0, 0, None]  # corrected, uncorrected, first line
+    unclean: dict[str, list[int]] = {}            # device -> lines
+    firmware: dict[str, list[tuple[str, int]]] = {}  # component -> [(detail, line)]
+    reg_timeout: dict[str, list[tuple[str, int]]] = {}  # component -> [(register, line)]
+    usb_faults: dict[str, list[int]] = {}         # port -> lines
 
     for i, line in enumerate(lines, 1):
         m = _OOM_RE.search(line)
@@ -107,6 +131,23 @@ def extract_facts(lines: list[str], collected_texts=()) -> list[dict]:
                 edac[2] = i
             edac[0] += int(m.group(1))
             edac[1] += int(m.group(2))
+        m = _UNCLEAN_FS_RE.search(line)
+        if m:
+            unclean.setdefault(m.group(2), []).append(i)
+        elif _UNCLEAN_BARE_RE.search(line):
+            unclean.setdefault("unknown", []).append(i)
+        m = _FW_FAIL_RE.search(line)
+        if m:
+            detail = m.group(1) or m.group(2) or m.group(0)
+            component = _lead_component(line) or "unknown"
+            firmware.setdefault(component, []).append((detail, i))
+        m = _REG_TIMEOUT_RE.search(line)
+        if m:
+            component = _lead_component(line) or "unknown"
+            reg_timeout.setdefault(component, []).append((m.group(1), i))
+        m = _USB_FAULT_RE.search(line)
+        if m:
+            usb_faults.setdefault(m.group(1), []).append(i)
 
     for proc, events in sorted(oom.items()):
         pids = ", ".join(str(p) for p, _ in events[:5])
@@ -131,6 +172,24 @@ def extract_facts(lines: list[str], collected_texts=()) -> list[dict]:
     if edac[2] is not None:
         facts.append(_fact("edac", "totals",
                            f"{edac[0]} corrected, {edac[1]} uncorrected error(s)", edac[2]))
+    for dev, lines_at in sorted(unclean.items()):
+        facts.append(_fact("unclean-mount", dev,
+                           f"{len(lines_at)} line(s): volume was not properly unmounted",
+                           lines_at[0]))
+    for component, fw_events in sorted(firmware.items()):
+        names = sorted({d for d, _ in fw_events})
+        facts.append(_fact("firmware-load", component,
+                           f"{len(fw_events)} failure(s): {', '.join(names[:3])}"
+                           + (f" (+{len(names) - 3} more)" if len(names) > 3 else ""),
+                           fw_events[0][1]))
+    for component, reg_events in sorted(reg_timeout.items()):
+        registers = sorted({r for r, _ in reg_events})
+        facts.append(_fact("register-timeout", component,
+                           f"{len(reg_events)} timeout(s) reading "
+                           f"{', '.join(registers[:3])}", reg_events[0][1]))
+    for port, usb_lines in sorted(usb_faults.items()):
+        facts.append(_fact("usb-fault", f"usb {port}",
+                           f"{len(usb_lines)} disconnect/error line(s)", usb_lines[0]))
     for kind, (n, first) in sorted(counts.items()):
         if n:
             facts.append(_fact(kind, "log", f"{n} matching line(s)", first))
@@ -186,7 +245,7 @@ def _collected_facts(text: str) -> list[dict]:
     return facts
 
 
-def _dedup_cap(facts: list[dict], cap: int = 40) -> list[dict]:
+def _dedup_cap(facts: list[dict], cap: int = 60) -> list[dict]:
     seen: set[tuple[str, str]] = set()
     out: list[dict] = []
     for f in facts:

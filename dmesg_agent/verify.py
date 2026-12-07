@@ -104,8 +104,8 @@ def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
             # mis-count by a few lines; that is a line drift, not a mismatch)
             if claimed is not None:
                 try:
-                    c = int(claimed)
-                    found_at = corpus.find(quote, c - 5, c + 5)
+                    claimed_no = int(claimed)
+                    found_at = corpus.find(quote, claimed_no - 5, claimed_no + 5)
                 except (TypeError, ValueError):
                     pass
             if found_at is None:

@@ -215,6 +215,33 @@ def test_repeat_reports_stability(capsys):
     assert data["stability"]["detected_all"] == data["stability"]["cases"]
     assert data["stability"]["unstable_cases"] == {}
     assert data["metrics"]["cases"] == data["stability"]["cases"]
+    # the stub is deterministic, so severity must agree across runs too
+    assert data["stability"]["severity_unstable_cases"] == {}
+    assert data["stability"]["severity_agreement_rate"] == 1.0
+
+
+def test_severity_disagreement_is_reported_separately_from_status():
+    """Two runs may both pass the severity band and still disagree on the level.
+
+    Measured on real logs: the same evidence lines were graded high/low/medium
+    across three runs, so agreement — not `severity_ok` — is the honest signal.
+    """
+    from evals.run_eval import _stability
+
+    def _run(sev):
+        return {"cases": {"exfat": {"status": "DETECTED", "severity": sev}}}
+
+    stab = _stability([_run("high"), _run("low"), _run("medium")])
+    assert stab["unstable_cases"] == {}          # the status never moved
+    assert stab["severity_unstable_cases"] == {"exfat": ["high", "low", "medium"]}
+    assert stab["severity_agreement_rate"] == 0.0
+    assert stab["severity_graded_cases"] == 1
+
+    # an unlocated case emits no severity and must not drag the rate down
+    ungraded = _stability([{"cases": {"x": {"status": "MISSED", "severity": ""}}},
+                           {"cases": {"x": {"status": "MISSED", "severity": ""}}}])
+    assert ungraded["severity_graded_cases"] == 0
+    assert ungraded["severity_agreement_rate"] is None
 
 
 def test_result_out_records_metadata(tmp_path):

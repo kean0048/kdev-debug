@@ -91,3 +91,35 @@ def test_empty_bundle_errors(tmp_path):
     (tmp_path / "a.png").write_bytes(b"\x89PNG")
     with pytest.raises(CollectError):
         load_bundle(str(tmp_path))
+
+
+def test_symlinked_member_is_not_followed(tmp_path):
+    """A bundle directory is untrusted: a symlink must not pull a host file in."""
+    secret = tmp_path.parent / "outside_secret.log"
+    secret.write_text("[    0.0] Linux version 6.17.0-1024-oem\n"
+                      "[    1.0] THE SECRET OUTSIDE THE BUNDLE\n")
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "dmesg_boot.log").write_text(BOOT)
+    (root / "leak.log").symlink_to(secret)
+    ib = load_bundle(str(root))
+    assert any("leak.log" in s and "symlink" in s for s in ib.skipped)
+    assert all(m.name != "leak.log" for m in ib.members)
+    assert "THE SECRET OUTSIDE THE BUNDLE" not in ib.bundle.dmesg_text
+    for _label, body in ib.extra_sources:
+        assert "THE SECRET OUTSIDE THE BUNDLE" not in body
+
+
+def test_oversized_member_is_skipped_without_being_read(tmp_path, monkeypatch):
+    """A planted huge file must be refused on size, before it is read into memory."""
+    from dmesg_agent.collectors import bundle as bundle_mod
+
+    root = tmp_path / "bundle"
+    root.mkdir()
+    (root / "dmesg_boot.log").write_text(BOOT)
+    huge = root / "huge.log"
+    huge.write_text(BOOT * 4)
+    monkeypatch.setattr(bundle_mod, "_MEMBER_FILE_CAP", len(BOOT) + 1)
+    ib = load_bundle(str(root))
+    assert any("huge.log" in s and "skipped" in s for s in ib.skipped)
+    assert all(m.name != "huge.log" for m in ib.members)

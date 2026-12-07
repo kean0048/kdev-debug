@@ -36,6 +36,10 @@ BINARY_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".zip", ".7
                    ".bin", ".dmp", ".iso", ".mp4", ".mov", ".crash", ".vmcore"}
 
 _MEMBER_CAP = 300_000          # per non-main member joined to the corpus
+# Every member is read fully into memory and only its head/tail ever reaches the
+# corpus, so a huge file is pure waste — and a bundle is an *untrusted* directory:
+# one planted 500 MB file would exhaust memory before triage could reject it.
+_MEMBER_FILE_CAP = 64 * 1024 * 1024
 _LINUX_VER_RE = re.compile(r"Linux version (\S+)")
 # NVIDIA driver versions look like 595.99.02 / 535.129.03 (major is 3-4 digits),
 # which keeps the "x86_64" in "NVIDIA UNIX ... for x86_64" from being captured
@@ -121,16 +125,23 @@ def _iter_candidates(root: str) -> tuple[list[str], list[str]]:
     for dirpath, _dirs, files in os.walk(root):
         for fname in sorted(files):
             path = os.path.join(dirpath, fname)
+            # a bundle directory is untrusted input: a symlink would let it pull
+            # an arbitrary file of the host (a key, a shadow file) into the
+            # corpus and out to the LLM endpoint
+            if os.path.islink(path):
+                skipped.append(f"{fname}: symlink, not followed")
+                continue
             ext = os.path.splitext(fname)[1].lower()
             if ext in BINARY_SUFFIXES:
                 skipped.append(f"{fname}: binary attachment, not a text log")
                 continue
             try:
-                if os.path.getsize(path) > 500 * 1024 * 1024:
-                    skipped.append(f"{fname}: over 500 MB, skipped")
-                    continue
+                size = os.path.getsize(path)
             except OSError as e:
                 skipped.append(f"{fname}: {e}")
+                continue
+            if size > _MEMBER_FILE_CAP:
+                skipped.append(f"{fname}: over {_MEMBER_FILE_CAP // (1024 * 1024)} MB, skipped")
                 continue
             logs.append(path)
     return sorted(logs), skipped

@@ -10,8 +10,6 @@ and the reporter text becomes untrusted issue context (never evidence).
 
 from __future__ import annotations
 
-import os
-
 from ..collectors.bundle import load_bundle
 from . import register
 

@@ -452,6 +452,14 @@ dismissal_rate / noise_rate`. Add a case by dropping in a log whose root
 cause you know plus its expected.json — the offline pytest guard
 (`tests/test_eval.py`) keeps the harness honest.
 
+**Severity is the least stable output — read it as a band, not a level.** With
+`--repeat N` the stability summary reports `severity_unstable_cases` and
+`severity_agreement_rate` separately from status stability: two runs can both
+land inside the accepted band and still grade the *same* evidence lines
+differently (measured on real captures: one unclean-mount fault came back
+high / low / medium across three runs, another medium / high / high). The
+verdict's severity is a triage hint; the evidence quotes are the result.
+
 The suite includes real captured logs (e.g. the `nvidia-nvrm-oom` and
 `xhci-unknown-stream` cases come from a thinkstationpgx running
 `7.0.0-1025-nvidia`) alongside the smaller known-answer fixtures.

@@ -60,6 +60,40 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ### Fixed
 
+- **An unfinished resume can no longer be reported as a clean cycle.** A suspend
+  whose `PM: suspend exit` only appears *after* the next suspend entry used to
+  borrow that next cycle's exit, turning a resume that never completed into a
+  "clean" row — a verifiable-absence statement the model is told it may cite.
+  Pairing is now bounded to the cycle's own window.
+- **Suppression is applied consistently.** `triage.match_names()` is the single
+  entry point for the signatures; block selection, the cycle table and the
+  cross-version matrix all go through it, so a known-benign line can no longer
+  count as a fault in one table and not in another.
+- **A bundle directory is treated as untrusted input**: symlinked members are
+  refused (a planted link must not pull a host file into the corpus and out to
+  the endpoint) and members over 64 MB are skipped on size, before being read
+  into memory.
+- `mypy` is clean again on the typed core (a shadowed loop variable in
+  `verify.py`), and an unused import in the bundle source plugin is gone.
+
+### Added
+
+- **Deterministic facts for real-machine fault classes** (`facts.py`): unclean
+  mounts, firmware/topology load failures per component, driver register-read
+  timeouts and USB disconnect/error lines (routine enumeration resets are not
+  faults). These are the faults a user actually reports on a laptop and none of
+  them was visible to the generic counters.
+- **`--no-thinking` on the main CLI**, mirroring the eval shorthand: merges
+  `{"chat_template_kwargs":{"enable_thinking":false}}` into `extra_body` without
+  discarding other endpoint knobs. Thinking output can overflow the token
+  ceiling on a long log.
+- **Severity agreement is measured across repeats** (`severity_unstable_cases`,
+  `severity_agreement_rate` in the eval stability summary, reported separately
+  from status stability). Two runs can both land inside the accepted band and
+  still grade the same evidence differently — measured on real captures, an
+  unclean-mount fault came back high / low / medium across three runs. README
+  now says so: severity is a band, the evidence quotes are the result.
+
 - `evidence: null` in a finding/concern/verdict no longer raises `TypeError`
   during verification.
 - `validate_analysis` rejects out-of-range or non-integer `evidence.line`.

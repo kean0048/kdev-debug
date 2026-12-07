@@ -1,4 +1,5 @@
-from dmesg_agent.cli import _run_cli, build_parser
+from dmesg_agent.cli import _apply_no_thinking, _run_cli, build_parser
+from dmesg_agent.config import LLMConfig
 from dmesg_agent.ingest_catalog import resolve_ids, selected_entries
 from dmesg_agent.plugins.learn import build_parser as build_learn_parser
 from dmesg_agent.plugins.learn import learn
@@ -39,3 +40,16 @@ def test_learn_list_prints_catalog_without_network(capsys):
 def test_unknown_command_keeps_helpful_error(capsys):
     assert _run_cli(["definitely-not-a-command-xyz"]) == 2
     assert "unknown command" in capsys.readouterr().err
+
+
+def test_no_thinking_flag_parses_and_merges_into_extra_body():
+    assert build_parser().parse_args(["dmesg.log"]).no_thinking is False
+    assert build_parser().parse_args(["dmesg.log", "--no-thinking"]).no_thinking is True
+
+    cfg = LLMConfig()
+    cfg.extra_body = {"chat_template_kwargs": {"enable_thinking": True, "tools": False},
+                      "top_k": 20}
+    _apply_no_thinking(cfg)
+    assert cfg.extra_body["chat_template_kwargs"] == {"enable_thinking": False,
+                                                      "tools": False}
+    assert cfg.extra_body["top_k"] == 20  # other endpoint knobs survive

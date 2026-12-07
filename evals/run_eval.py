@@ -116,6 +116,10 @@ def score_case(result: dict, expect: dict) -> dict:
 
     sev_ok = bool(located) and (not want_sev
                                 or _norm(located.get("severity", located.get("estimated_severity", ""))) in want_sev)
+    # the severity the model actually emitted for the located issue: a run may
+    # score severity_ok and still disagree with another run on the same evidence
+    emitted_severity = (_norm(located.get("severity", located.get("estimated_severity", "")))
+                        if located else "")
 
     # anti-hallucination: any evidence marked verified=False anywhere is a miss
     quotes_total = quotes_passed = 0
@@ -142,6 +146,7 @@ def score_case(result: dict, expect: dict) -> dict:
             "status": "DETECTED" if clean else "MISSED",
             "dismissed_as_benign": "",
             "severity_ok": clean,
+            "severity": "",
             "evidence_ok": no_halluc,
             "dismissal_ok": True,
             "findings_emitted": len(emitted_titles),
@@ -187,6 +192,7 @@ def score_case(result: dict, expect: dict) -> dict:
         "status": status,
         "dismissed_as_benign": dismissed_as_benign,
         "severity_ok": sev_ok,
+        "severity": emitted_severity,
         "evidence_ok": no_halluc,
         "dismissal_ok": not_dismissed,
         "findings_emitted": len([x for x in (result.get("findings") or []) if isinstance(x, dict)]),
@@ -410,10 +416,19 @@ def _stability(runs: list[dict]) -> dict:
 
     A case whose status changes between runs is reported separately: a single
     live run must not be read as a stable model capability.
+
+    Severity is measured on its own axis. `severity_ok` only says the emitted
+    level fell inside the accepted band; two runs can both pass and still
+    disagree (high vs medium on identical evidence lines), which is what a user
+    actually experiences as an unstable diagnosis.
     """
     names = list(runs[0]["cases"])
     statuses = {name: [r["cases"][name]["status"] for r in runs] for name in names}
     unstable = {name: s for name, s in statuses.items() if len(set(s)) > 1}
+    severities = {name: [r["cases"][name].get("severity", "") for r in runs]
+                  for name in names}
+    graded = {n: s for n, s in severities.items() if any(s)}
+    sev_unstable = {n: s for n, s in graded.items() if len(set(s)) > 1}
     return {
         "runs": len(runs),
         "unstable_cases": unstable,
@@ -422,6 +437,10 @@ def _stability(runs: list[dict]) -> dict:
         "detected_all": sum(1 for n in names
                             if all(s == "DETECTED" for s in statuses[n])),
         "cases": len(names),
+        "severity_graded_cases": len(graded),
+        "severity_unstable_cases": sev_unstable,
+        "severity_agreement_rate": (round(1 - len(sev_unstable) / len(graded), 3)
+                                    if graded else None),
     }
 
 
@@ -622,6 +641,9 @@ def main(argv=None) -> int:
             for run in runs:
                 print(f"run {run['run']} metrics:", json.dumps(run["metrics"]))
             print("stability:", json.dumps(stability))
+            if stability and stability["severity_unstable_cases"]:
+                print("severity disagreement across runs (same evidence, different "
+                      "level):", json.dumps(stability["severity_unstable_cases"]))
         if ab_metrics is not None:
             print("metrics (no triage):", json.dumps(ab_metrics))
 

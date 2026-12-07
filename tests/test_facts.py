@@ -90,6 +90,44 @@ def test_edac_totals():
     assert facts[("edac", "totals")]["value"] == "5 corrected, 1 uncorrected error(s)"
 
 
+def test_real_machine_fault_classes_are_extracted():
+    """Verbatim lines from a ThinkPad capture (6.17.0-1017-oem) — the faults a
+    user actually reports, which the generic counters never saw."""
+    facts = _by_key(extract_facts([
+        "[  559.347034] exFAT-fs (sda1): Volume was not properly unmounted. "
+        "Some data may be corrupt. Please run fsck.",
+        "[    4.494840] iwlwifi 0000:84:00.0: no suitable firmware found!",
+        "[    9.233970] sof_sdw sof_sdw: Failed to open topology file: "
+        "intel/sof-ace-tplg/sof-arl-dmic-2ch-id3.tplg, you might need to",
+        "[  657.782634] igc 0000:86:00.0 enp134s0: Timeout reading IGC_PTM_STAT register",
+        "[   50.000000] usb 3-3: USB disconnect, device number 2",
+    ]))
+    assert facts[("unclean-mount", "sda1")]["value"].startswith("1 line(s)")
+    assert facts[("unclean-mount", "sda1")]["line"] == 1
+    assert "no suitable firmware found" in facts[("firmware-load", "iwlwifi")]["value"]
+    assert ("firmware-load", "sof_sdw") in facts
+    assert facts[("register-timeout", "igc")]["value"] == \
+        "1 timeout(s) reading IGC_PTM_STAT"
+    assert facts[("usb-fault", "usb 3-3")]["value"] == "1 disconnect/error line(s)"
+
+
+def test_healthy_enumeration_is_not_a_usb_fault():
+    facts = extract_facts([
+        "[1.0] usb 1-2: reset high-speed USB device number 3 using xhci_hcd",
+        "[2.0] usb 1-2: new high-speed USB device number 4 using xhci_hcd",
+    ])
+    assert not any(f["kind"] == "usb-fault" for f in facts)
+
+
+def test_firmware_failures_aggregate_per_component():
+    facts = _by_key(extract_facts([
+        "[1.0] iwlwifi 0000:84:00.0: Direct firmware load for iwlwifi-bz-a0-c0-86.ucode failed (-2)",
+        "[2.0] iwlwifi 0000:84:00.0: Direct firmware load for iwlwifi-bz-a0-c0-86.ucode failed (-2)",
+    ]))
+    assert facts[("firmware-load", "iwlwifi")]["value"] == \
+        "2 failure(s): iwlwifi-bz-a0-c0-86.ucode"
+
+
 def test_render_bounds_and_empty():
     assert render_facts([]) == ""
     text = render_facts(extract_facts(LOG), max_chars=120)

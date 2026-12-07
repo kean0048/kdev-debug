@@ -58,6 +58,27 @@ def test_incomplete_cycle_when_resume_never_completed():
     assert "never completed" in render_cycles(cycles, lines)
 
 
+def test_unfinished_cycle_is_not_credited_with_the_next_cycles_exit():
+    """A suspend that never resumed must not borrow the NEXT cycle's exit.
+
+    Pairing it would turn an unfinished resume into a "clean" row — a
+    verifiable-absence statement the model is told it may cite.
+    """
+    lines = [
+        "[  600.000000] PM: suspend entry (s2idle)",
+        "[  601.000000] Filesystems sync: 1.000 seconds",
+        "[  640.000000] PM: suspend entry (s2idle)",   # the machine suspended again
+        "[  641.000000] Filesystems sync: 1.000 seconds",
+        "[  650.000000] PM: suspend exit",            # belongs to cycle 2
+    ]
+    cycles = pair_cycles(lines)
+    assert [c.state for c in cycles] == ["incomplete", "clean"]
+    assert cycles[0].exit_line is None and cycles[1].exit_line == 5
+    text = render_cycles(cycles, lines)
+    assert "never completed" in text
+    assert "Cycle 1: **zero** error-signature lines" not in text
+
+
 def test_two_cycles_pair_independently():
     lines = (CLEAN_CYCLE +
              ["[  800.000000] PM: suspend entry (s2idle)",
