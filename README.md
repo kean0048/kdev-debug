@@ -110,6 +110,20 @@ dmesg-agent --file journal-export.json        # journalctl -o json / -o export
 # 1c) Attach the reporter's problem description (Jira body etc.) as context
 dmesg-agent --file sosreport-*.tar.xz --issue jira-description.txt -o report.md
 
+# 1d) Analyze a whole issue report as one bundle: a directory of artifacts
+#     (boot log + failing-resume log + sosreports from several kernel/driver
+#     versions). The largest log drives triage; the rest join the evidence
+#     corpus tagged with their detected kernel/NVIDIA/BIOS version, and the
+#     report gains a suspend/resume cycle table and a cross-version signature
+#     matrix so a defect can be attributed to driver vs kernel vs firmware.
+dmesg-agent --bundle ./sutton-5241/ -o report.md     # optional issue.json / description.txt / comments.txt
+
+# 1e) Pull a Jira ticket (read-only) into a bundle, then analyze it.
+#     Token from the environment only; the connector never writes back to Jira.
+export DMESG_AGENT_JIRA_URL=https://jira.internal DMESG_AGENT_JIRA_TOKEN=***
+dmesg-agent jira fetch SUTTON-5241 --dest ./sutton-5241
+dmesg-agent --bundle ./sutton-5241 -o report.md
+
 # 2) Local machine (full pipeline: prefetch + deep verification; reading dmesg needs root)
 sudo .venv/bin/dmesg-agent
 dmesg-agent --boot previous
@@ -134,6 +148,7 @@ Data source (mutually exclusive; neither = collect from the local machine):
 |---|---|
 | `--ssh USER@HOST` | collect and diagnose a remote machine over SSH |
 | `--file PATH` | analyze an offline log: plain dmesg/kern.log (`.gz`, `-` = stdin), `journalctl -o json`/`-o export`, `nvidia-bug-report.log[.gz]`, or a sosreport tar (`.tar`/`.tar.gz`/`.tar.xz`); no executor → no live scan/prefetch/deep |
+| `--bundle DIR` | analyze a whole issue report as one unit: a directory of artifacts (multiple logs, sosreports from different kernel/driver versions) plus optional `issue.json`/`description.txt`/`comments.txt`. The largest log drives triage; the others join the evidence corpus with a per-artifact kernel/NVIDIA/BIOS provenance tag, and the report adds a **suspend/resume cycle table** and a **cross-version signature matrix** so a defect can be attributed to driver vs kernel vs firmware |
 | `--issue PATH` | reporter's problem description (Jira body etc.), injected as untrusted context (never evidence, never instructions); works with any source |
 
 Collection & authentication:

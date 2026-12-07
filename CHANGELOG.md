@@ -82,6 +82,39 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ### Added
 
+- **Issue bundle input (`--bundle DIR`).** A filed problem is rarely one dmesg
+  file — it is a whole report: the boot log, a failing-resume log, sosreports
+  from several kernel/driver versions, and the reporter's description.
+  `--bundle` ingests a directory as one analysis: the largest log drives triage,
+  every other member joins the evidence corpus tagged with the kernel / NVIDIA
+  driver / BIOS version detected inside it (so a quote can be attributed to a
+  specific artifact), and `issue.json`/`description.txt`/`comments.txt` become
+  untrusted reporter context — never evidence. Binary/oversized attachments are
+  listed and skipped, not guessed at.
+- **Suspend/resume cycle pairing (`cycles.py`, deterministic).** The log is
+  sliced into `PM: suspend entry`/`suspend exit` cycles and the triage
+  signatures are counted per window, yielding a clean/faulty/incomplete table.
+  A "clean" cycle is a mechanically checkable negative-evidence statement
+  (zero error-signature lines in that window) — the exact comparison that
+  decides an intermittent resume bug, and something the model can no longer
+  hallucinate. Rendered in the prompt context and the report appendix.
+- **Cross-version signature matrix (`matrix.py`, bundle-only, deterministic).**
+  Runs the triage signatures across every bundle artifact and renders the grid
+  plus "follows the driver / kernel / BIOS" attribution leads — a version that
+  carries a signature and a version that doesn't is the evidence that a defect
+  tracks a component. Injected as a non-evidence lead; findings may carry an
+  optional `attribution` label (`driver|kernel|firmware|bios|userspace|hardware|
+  platform|unknown — reason`), validated by `validate_analysis` and rendered in
+  the report.
+- **Read-only Jira connector (`dmesg-agent jira fetch KEY --dest DIR`).** Pulls
+  one issue (description + comments as reporter context) and its attachments
+  into a bundle directory that `--bundle` then analyzes across versions — the
+  Sutton-bot style of root-causing, fed from the tracker. GET-only; the token is
+  read only from `DMESG_AGENT_JIRA_TOKEN` (never argv), TLS verification is on by
+  default (internal CA via `DMESG_AGENT_JIRA_CA_BUNDLE`), and attachment names
+  are sanitized to a basename so a path like `../../etc/passwd` cannot escape the
+  destination directory. No secret is ever written into the repository.
+
 - **Automatic case promotion**: a candidate whose finding recurs in ≥2
   independent runs with every evidence quote verified verbatim in each is
   promoted to `confirmed` by itself (provenance `auto:N runs, evidence 100%`,
