@@ -61,12 +61,16 @@ def test_no_password_available_skips_without_running(monkeypatch):
 class _FakeChannel:
     def __init__(self, rc: int):
         self._rc = rc
+        self.closed = False
 
     def settimeout(self, _t):
         pass
 
     def recv_exit_status(self):
         return self._rc
+
+    def close(self):
+        self.closed = True
 
 
 class _FakeIO:
@@ -87,20 +91,21 @@ class _FakeIO:
         pass
 
 
-def _install_fake_paramiko(monkeypatch, passwordless: bool):
+def _install_fake_paramiko(monkeypatch, passwordless: bool, rc: int = 0):
     holder: dict = {}
 
     class _Client:
         def __init__(self, *a, **kw):
             self.commands: list[str] = []
             self.stdin_streams: list[_FakeIO] = []
+            self.policy = None
             holder["client"] = self
 
         def load_system_host_keys(self):
             pass
 
-        def set_missing_host_key_policy(self, _policy):
-            pass
+        def set_missing_host_key_policy(self, policy):
+            self.policy = policy
 
         def connect(self, *a, **kw):
             pass
@@ -112,14 +117,15 @@ def _install_fake_paramiko(monkeypatch, passwordless: bool):
                         _FakeIO(b"", 0 if passwordless else 1))
             stdin = _FakeIO()
             self.stdin_streams.append(stdin)
-            return stdin, _FakeIO(b"ok", 0), _FakeIO()
+            return stdin, _FakeIO(b"ok", rc), _FakeIO()
 
         def close(self):
             pass
 
     fake = types.SimpleNamespace(
         SSHClient=_Client,
-        AutoAddPolicy=lambda: object(),
+        AutoAddPolicy=lambda: "auto-add",
+        RejectPolicy=lambda: "reject",
         ssh_exception=types.SimpleNamespace(AuthenticationException=Exception),
     )
     monkeypatch.setitem(sys.modules, "paramiko", fake)
@@ -165,3 +171,19 @@ def test_ssh_sudo_probe_is_cached(monkeypatch):
     ex.run("uptime", sudo=True)
     ex.run("free -h", sudo=True)
     assert holder["client"].commands.count("sudo -n true") == 1
+
+
+def test_ssh_rejects_unknown_host_keys(monkeypatch):
+    holder = _install_fake_paramiko(monkeypatch, passwordless=True)
+    SSHExecutor("host", "user", resolver=PassResolver("none"))
+    assert holder["client"].policy == "reject"
+
+
+def test_ssh_failed_command_is_not_evidence(monkeypatch):
+    # a non-zero exit means the command failed: its output must not be collected
+    _install_fake_paramiko(monkeypatch, passwordless=True, rc=2)
+    ex = SSHExecutor("host", "user", resolver=PassResolver("none"))
+    r = ex.run("dmesg -T")
+    assert not r.ok
+    assert "exited 2" in (r.skip_reason or "")
+    assert not r.usable

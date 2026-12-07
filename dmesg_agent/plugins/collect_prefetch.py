@@ -17,4 +17,8 @@ def prefetch(ctx) -> None:
     sig = {n for b in ctx.blocks for n in b.names}
     evs = run_prefetch(ctx.executor, sig)
     ctx.prefetch_text = render_prefetch(evs)
+    # the prompt allows quoting prefetch output, so it must be part of the
+    # evidence corpus or every legitimate prefetch quote fails verification
+    for ev in evs:
+        ctx.scan_lines.extend(ev.output.splitlines())
     ctx.log("[3/5]", f"prefetch: {sum(1 for e in evs if e.status == 'ok')} items")

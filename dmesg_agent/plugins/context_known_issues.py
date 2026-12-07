@@ -69,8 +69,14 @@ def _reload(store, matches: list[dict]) -> list[dict]:
 
 
 def _lazy_extract(ctx, store, matches: list[dict], cfg: dict) -> list[dict]:
-    """Fetch + extract unextracted top matches on demand; cache in the store."""
-    if not cfg.get("lazy_extract") or getattr(ctx.args, "no_lazy_extract", False):
+    """Fetch + extract unextracted top matches on demand; cache in the store.
+
+    Off unless the config enables it or the run passes --lazy-extract: this is
+    the only step of a diagnosis that talks to third-party hosts.
+    """
+    if getattr(ctx.args, "no_lazy_extract", False):
+        return matches
+    if not (cfg.get("lazy_extract") or getattr(ctx.args, "lazy_extract", False)):
         return matches
     limit = int(cfg.get("max_lazy_extract", 0))
     targets = [m for m in matches if not m.get("extracted")][:max(0, limit)]

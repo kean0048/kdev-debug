@@ -115,7 +115,9 @@ class SSHExecutor(Executor):
             raise CollectError("SSH mode requires paramiko: pip install paramiko") from e
         self._client = paramiko.SSHClient()
         self._client.load_system_host_keys()
-        self._client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        # an unknown host key is a possible MITM on a privileged diagnosis run:
+        # refuse it instead of silently trusting the first connection
+        self._client.set_missing_host_key_policy(paramiko.RejectPolicy())
         try:
             if password is not None:
                 # password auth explicitly requested: skip keys/agent so a server
@@ -151,6 +153,7 @@ class SSHExecutor(Executor):
             stdout.channel.settimeout(10)
             stdout.read()
             self._passwordless_sudo = stdout.channel.recv_exit_status() == 0
+            stdout.channel.close()
         except Exception:
             self._passwordless_sudo = False
         return not self._passwordless_sudo
@@ -177,10 +180,16 @@ class SSHExecutor(Executor):
                     pass  # sudo may already have a cached credential
             out = stdout.read().decode("utf-8", errors="replace").strip()
             err = stderr.read().decode("utf-8", errors="replace").strip()
+            # a non-zero exit means the command failed: its output is not evidence
+            status = stdout.channel.recv_exit_status()
+            stdout.channel.close()
         except Exception as e:
             return ExecResult(ok=False, skip_reason=f"SSH execution failed: {e}")
         if "sudo:" in err.lower() and "password" in err.lower() and not out:
             return ExecResult(ok=False, err=err, skip_reason="sudo authentication failed")
+        if status != 0:
+            return ExecResult(ok=False, out=out, err=err,
+                              skip_reason=f"command exited {status}")
         if not out or _NO_DATA_RE.match(out):
             return ExecResult(ok=True, out="", err=err)
         return ExecResult(ok=True, out=out, err=err)

@@ -19,7 +19,10 @@ from pathlib import Path
 
 from .providers import Provider, get_provider
 
-DEFAULT_BASE_URL = "http://192.168.8.43:19527"
+# No endpoint by default: a diagnosis POSTs the whole kernel log, the system
+# scan and the API key, so the target must be chosen explicitly (--base-url,
+# DMESG_AGENT_BASE_URL, OPENAI_BASE_URL, a provider preset or `config use`).
+DEFAULT_BASE_URL = ""
 
 FILE_KEYS = (
     "provider", "base_url", "model", "api_key", "api_style",
@@ -46,7 +49,9 @@ _DEFAULT_MATCH_WEIGHTS = {
 }
 _DEFAULT_KNOWN_ISSUE_CONFIG = {
     "top_matches": 10,
-    "lazy_extract": True,
+    # off by default: a diagnosis must not reach out to lore/Bugzilla/Launchpad/
+    # GitLab unless the operator asks for it (--lazy-extract or config)
+    "lazy_extract": False,
     "max_lazy_extract": 10,
     # seconds the diagnosis may spend on on-demand extraction (0 = no limit);
     # bounds first-diagnosis latency, leftover matches stay index-only
@@ -289,7 +294,7 @@ def load_config(
     elif preset.base_url:
         resolved_base, base_src = preset.base_url, f"provider preset ({preset.name})"
     elif preset.name == "custom":
-        resolved_base, base_src = DEFAULT_BASE_URL, "built-in default"
+        resolved_base, base_src = DEFAULT_BASE_URL, "not set"
     else:
         resolved_base, base_src = "", "not set"
 

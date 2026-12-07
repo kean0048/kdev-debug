@@ -14,9 +14,19 @@ def test_known_issue_defaults_come_from_project(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     config = cfg_mod.load_known_issue_config()
     assert config["top_matches"] == 10
-    assert config["lazy_extract"] is True
+    # a diagnosis must not contact third-party hosts unless asked to
+    assert config["lazy_extract"] is False
     assert config["weights"]["base"] == 5.0
     assert config["weights"]["exact_fingerprint"] == 1.0
+
+
+def test_no_endpoint_is_configured_by_default(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    monkeypatch.delenv("DMESG_AGENT_BASE_URL", raising=False)
+    monkeypatch.delenv("DMESG_AGENT_PROVIDER", raising=False)
+    cfg = cfg_mod.load_config()
+    assert cfg.base_url == ""
+    assert cfg.base_url_source == "not set"
 
 
 def test_known_issue_config_merges_and_preserves(tmp_path, monkeypatch):

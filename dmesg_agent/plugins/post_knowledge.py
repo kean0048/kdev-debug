@@ -19,7 +19,8 @@ def knowledge(ctx) -> None:
                         fuzzy_threshold=ctx.args.kmatch_threshold,
                         verified=(ctx.summary.passed, ctx.summary.total),
                         run_uuid=ctx.run_uuid,
-                        auto_confirm=not getattr(ctx.args, "no_auto_confirm", False),
+                        auto_confirm=(bool(getattr(ctx.args, "auto_confirm", False))
+                                      and not getattr(ctx.args, "no_auto_confirm", False)),
                         min_runs=int(getattr(ctx.args, "auto_confirm_runs", 2) or 2))
         ctx.result["knowledge"] = kb
         if ctx.known_cases:

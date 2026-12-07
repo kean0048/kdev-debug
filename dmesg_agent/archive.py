@@ -84,6 +84,26 @@ def _bounded_log(text: str) -> tuple[str, bool]:
     return (text[:keep] + "\n... [archive truncated middle] ...\n" + text[-keep:]), True
 
 
+def _redact_argv(argv: list[str]) -> list[str]:
+    """Never persist a secret passed on the command line into the archive."""
+    out: list[str] = []
+    redact_next = False
+    for arg in argv:
+        if redact_next:
+            out.append("***")
+            redact_next = False
+            continue
+        if arg in ("--api-key", "--ssh-password"):
+            out.append(arg)
+            redact_next = True
+            continue
+        if arg.startswith(("--api-key=", "--ssh-password=")):
+            out.append(arg.split("=", 1)[0] + "=***")
+            continue
+        out.append(arg)
+    return out
+
+
 def build_archive(*, run_uuid: str, host: str, bundle, blocks, blocks_text: str,
                   prefetch_text: str = "", scan_text: str = "", changes_text: str = "",
                   source_text: str = "", facts_text: str = "",
@@ -99,7 +119,7 @@ def build_archive(*, run_uuid: str, host: str, bundle, blocks, blocks_text: str,
         "version": __version__,
         "run_uuid": run_uuid,
         "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "argv": list(argv if argv is not None else sys.argv[1:]),
+        "argv": _redact_argv(list(argv if argv is not None else sys.argv[1:])),
         "host": host,
         "source": bundle.source,
         "kernel": bundle.kernel_version,

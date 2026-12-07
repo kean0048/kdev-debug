@@ -11,7 +11,10 @@ from . import register
 def deep(ctx) -> None:
     if ctx.result is None or not ctx.result.get("inconclusive_concerns"):
         return
-    if ctx.args.no_deep or ctx.executor is None or ctx.known_cases:
+    # a confirmed case from the library is context, not proof: it never replaces
+    # deep verification, or a wrong past conclusion would silently suppress the
+    # collection that could contradict it
+    if ctx.args.no_deep or ctx.executor is None:
         return
     n = len(ctx.result["inconclusive_concerns"])
     ctx.log("[5/5]", f"deep-verifying {min(n, ctx.args.max_verify)}/{n} open questions "
