@@ -90,7 +90,7 @@ def test_file_bundle_keeps_derived_hostname(tmp_path):
 
 def _args(**kw):
     from types import SimpleNamespace
-    defaults = {"host_id": None, "ssh": None, "file": None}
+    defaults = {"host_id": None, "ssh": None, "file": None, "bundle": None}
     defaults.update(kw)
     return SimpleNamespace(**defaults)
 
@@ -110,4 +110,18 @@ def test_resolve_host_uses_machine_id_then_hostname():
 def test_resolve_host_file_fallback_warns(capsys):
     bundle = RawBundle(dmesg_text="", extra_context={})
     assert _resolve_host(_args(file="/var/tmp/dmesg.txt"), bundle) == "dmesg.txt"
+    assert "--host-id" in capsys.readouterr().err
+
+
+def test_resolve_host_bundle_never_falls_back_to_the_source_string(capsys, tmp_path):
+    """bundle.source embeds the local path and artifact counts: using it as the
+    host id would give every bundle its own phantom host, so recurrence (and
+    auto-promotion) could never accumulate."""
+    bundle = RawBundle(
+        dmesg_text="",
+        source="bundle:/tmp/x (main=boot.log, 2 log artifact(s), 1 reporter doc(s))",
+        extra_context={})
+    host = _resolve_host(_args(bundle=str(tmp_path / "issue-42")), bundle)
+    assert host == "issue-42"
+    assert "/tmp/x" not in host and "artifact" not in host
     assert "--host-id" in capsys.readouterr().err

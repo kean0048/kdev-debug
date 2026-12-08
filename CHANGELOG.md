@@ -75,6 +75,21 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   into memory.
 - `mypy` is clean again on the typed core (a shadowed loop variable in
   `verify.py`), and an unused import in the bundle source plugin is gone.
+- **A fully-errored eval run no longer leaves a result file.** `--result-out`
+  used to write a complete "0/26" payload *before* the endpoint-failure guard
+  ran; `evals/results/` is a committed directory of measurements, so such a file
+  reads exactly like a model score. Nothing is written when every case failed at
+  the LLM layer, and the message names the configured endpoint instead of
+  hardcoded provider hints.
+- **`--bundle` no longer keys the case library on the bundle source string.**
+  Raw-dmesg bundles have no hostname, so the host id fell through to
+  `bundle:<path> (main=…, N artifact(s))` — every bundle got its own phantom
+  host, recurrence could never accumulate (so auto-promotion could never fire)
+  and a local path landed in the database. The hostname is now taken from *any*
+  member, and the fallback is the bundle directory name with a warning to pass
+  `--host-id`.
+- A `firmware-load` fact no longer keeps the sentence's trailing comma in the
+  captured topology path.
 
 ### Added
 

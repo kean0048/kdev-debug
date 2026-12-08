@@ -191,6 +191,14 @@ def load_bundle(root: str, kernel: str = "unknown",
     main_member.is_main = True
 
     host = derive_hostname(main_text)
+    if not host:
+        # the main log is often raw dmesg (no hostname); a journalctl-style or
+        # sosreport member usually carries one, and the case library needs a
+        # stable host identity or recurrence can never accumulate
+        for _m, other_text, _s in loaded:
+            host = derive_hostname(other_text)
+            if host:
+                break
     extra: dict = {"note": "issue bundle: one directory, several artifacts; "
                            "only the main log feeds triage, the rest is corpus",
                    "bundle_members": [m.as_dict() for m, _t, _s in loaded]}

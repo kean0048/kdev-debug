@@ -93,6 +93,17 @@ def test_empty_bundle_errors(tmp_path):
         load_bundle(str(tmp_path))
 
 
+def test_hostname_is_taken_from_any_member_not_only_the_main_log(tmp_path):
+    """Raw dmesg carries no hostname; a journal-style member usually does, and
+    without a host identity the case library cannot accumulate recurrence."""
+    (tmp_path / "dmesg_boot.log").write_text(BOOT)  # raw dmesg: no hostname
+    (tmp_path / "journal.log").write_text(
+        "Dec 07 09:12:01 thinkpad-aster kernel: [    0.000000] Linux version 6.17.0-1024-oem\n"
+        "Dec 07 09:12:02 thinkpad-aster kernel: [    1.000000] quiet line\n")
+    ib = load_bundle(str(tmp_path))
+    assert ib.bundle.extra_context.get("hostname") == "thinkpad-aster"
+
+
 def test_symlinked_member_is_not_followed(tmp_path):
     """A bundle directory is untrusted: a symlink must not pull a host file in."""
     secret = tmp_path.parent / "outside_secret.log"

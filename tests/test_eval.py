@@ -258,6 +258,30 @@ def test_result_out_records_metadata(tmp_path):
     assert [r["run"] for r in data["runs"]] == [1, 2]
 
 
+def test_endpoint_failure_writes_no_result_file(monkeypatch, tmp_path, capsys):
+    """A fully-errored run must leave no result file: evals/results/ is a
+    committed directory of measurements, and a 0/26 payload from a dead endpoint
+    reads exactly like a model score."""
+    import evals.run_eval as re_mod
+
+    class DeadClient:
+        last_finish_reason = None
+        last_model = "m"
+
+        def __init__(self, cfg):
+            pass
+
+        def chat(self, messages, retries=0, stream_cb=None):
+            raise re_mod.LLMError("down")
+
+    monkeypatch.setattr(re_mod, "Client", DeadClient)
+    out = tmp_path / "results" / "run.json"
+    assert re_mod.main(["--live", "--base-url", "http://127.0.0.1:1", "--only", "oom",
+                        "--result-out", str(out)]) == 2
+    assert not out.exists()
+    assert "not writing" in capsys.readouterr().err
+
+
 def test_no_thinking_flag_wires_extra_body(monkeypatch):
     import evals.run_eval as re_mod
     seen = {}

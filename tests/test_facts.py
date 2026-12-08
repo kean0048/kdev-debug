@@ -123,9 +123,14 @@ def test_firmware_failures_aggregate_per_component():
     facts = _by_key(extract_facts([
         "[1.0] iwlwifi 0000:84:00.0: Direct firmware load for iwlwifi-bz-a0-c0-86.ucode failed (-2)",
         "[2.0] iwlwifi 0000:84:00.0: Direct firmware load for iwlwifi-bz-a0-c0-86.ucode failed (-2)",
+        "[3.0] sof_sdw sof_sdw: Failed to open topology file: "
+        "intel/sof-ace-tplg/sof-arl-dmic-2ch-id3.tplg, you might need to",
     ]))
     assert facts[("firmware-load", "iwlwifi")]["value"] == \
         "2 failure(s): iwlwifi-bz-a0-c0-86.ucode"
+    # the captured path must not keep the sentence's trailing comma
+    assert facts[("firmware-load", "sof_sdw")]["value"] == \
+        "1 failure(s): intel/sof-ace-tplg/sof-arl-dmic-2ch-id3.tplg"
 
 
 def test_render_bounds_and_empty():

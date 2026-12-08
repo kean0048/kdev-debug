@@ -470,6 +470,15 @@ def _resolve_host(args, bundle: RawBundle) -> str:
               f"name {name!r} for the case library — pass --host-id to keep cases "
               f"from different machines apart", file=sys.stderr)
         return name.strip()[:128]
+    if args.bundle:
+        # never fall through to bundle.source: it embeds the local path and the
+        # artifact counts, so every bundle would land under its own phantom host
+        # and recurrence (and therefore auto-promotion) could never accumulate
+        name = Path(args.bundle).resolve().name or "bundle"
+        print(f"warning: no hostname found in any bundle artifact; using the bundle "
+              f"directory name {name!r} for the case library — pass --host-id to "
+              f"keep cases from different machines apart", file=sys.stderr)
+        return name[:128]
     return str(bundle.source).strip()[:128]
 
 

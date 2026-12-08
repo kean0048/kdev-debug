@@ -138,7 +138,8 @@ def extract_facts(lines: list[str], collected_texts=()) -> list[dict]:
             unclean.setdefault("unknown", []).append(i)
         m = _FW_FAIL_RE.search(line)
         if m:
-            detail = m.group(1) or m.group(2) or m.group(0)
+            # a captured path can carry the sentence's trailing punctuation
+            detail = (m.group(1) or m.group(2) or m.group(0)).rstrip(",;:")
             component = _lead_component(line) or "unknown"
             firmware.setdefault(component, []).append((detail, i))
         m = _REG_TIMEOUT_RE.search(line)

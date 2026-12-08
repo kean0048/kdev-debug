@@ -77,8 +77,8 @@ def test_config_set_provider_shortcut(tmp_path, monkeypatch, capsys):
 
 
 def _args(**kw):
-    base = dict(host_id=None, ssh=None, file=None, user=None, ssh_password=False,
-                port=22, key=None, askpass="auto")
+    base = dict(host_id=None, ssh=None, file=None, bundle=None, user=None,
+                ssh_password=False, port=22, key=None, askpass="auto")
     base.update(kw)
     return SimpleNamespace(**base)
 

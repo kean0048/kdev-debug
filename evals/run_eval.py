@@ -613,7 +613,13 @@ def main(argv=None) -> int:
         timespec="seconds")
     if client is not None and not metadata.get("model"):
         metadata["model"] = getattr(client, "last_model", None) or ""
-    if args.result_out:
+    # a run where every case failed at the LLM layer measures the endpoint, not
+    # the model — it must not leave a result file behind that could be read (or
+    # committed) as a model score
+    errored = [r for r in runs if r["metrics"].get("llm_error_cases", 0)
+               >= r["metrics"]["cases"]]
+    all_errored = bool(args.live) and bool(runs) and len(errored) == len(runs)
+    if args.result_out and not all_errored:
         out_path = Path(args.result_out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         payload = {"metadata": metadata, "runs": runs, "metrics": metrics,
@@ -622,6 +628,9 @@ def main(argv=None) -> int:
             payload["metrics_no_triage"] = ab_metrics
         out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
         print(f"results written to {out_path}", file=sys.stderr)
+    elif args.result_out:
+        print(f"not writing {args.result_out}: every case failed at the LLM layer",
+              file=sys.stderr)
     if args.json:
         payload = {"metadata": metadata, "metrics": metrics,
                    "cases": runs[0]["cases"]}
@@ -648,13 +657,12 @@ def main(argv=None) -> int:
             print("metrics (no triage):", json.dumps(ab_metrics))
 
     if args.live:
-        errored = [r for r in runs if r["metrics"].get("llm_error_cases", 0)
-                   >= r["metrics"]["cases"]]
-        if len(errored) == len(runs):
-            print("FAIL: every case errored at the LLM layer — this run measures "
-                  "the endpoint, not the model. Check the API key and provider "
-                  "site (minimax-cn = domestic key at api.minimaxi.com; minimax "
-                  "= international at api.minimax.io).", file=sys.stderr)
+        if all_errored:
+            where = metadata.get("base_url") or args.base_url or "the configured endpoint"
+            print(f"FAIL: every case errored at the LLM layer — this run measures "
+                  f"the endpoint, not the model. Check that {where} is reachable "
+                  f"and that the API key is valid for it (run `dmesg-agent check`).",
+                  file=sys.stderr)
             return 2
         if errored:
             print(f"warning: {len(errored)} of {len(runs)} run(s) failed entirely "
