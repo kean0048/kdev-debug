@@ -110,9 +110,11 @@ def _lazy_extract(ctx, store, matches: list[dict], cfg: dict) -> list[dict]:
         try:
             data = extract_issue(client, title, body)
         except Exception as e:
+            # One bad message must not abandon the remaining records; the
+            # budget deadline above bounds a dead-endpoint worst case.
             print(f"warning: lazy extraction failed for #{match['id']} "
                   f"({type(e).__name__}: {e}); continuing", file=sys.stderr)
-            break
+            continue
         if not data:
             continue
         fix = dict(data.get("fix") or {})

@@ -38,11 +38,22 @@ FIX_LIMITS = {"commit": 120, "url": 300, "bug": 40,
               "upgrade_to": 120, "workaround": 120}
 
 
+# Control/terminal bytes have no business surviving into stored KB text: it is
+# re-injected into prompts and reports, where ESC/C0 sequences could steer a
+# terminal or fake prompt structure. Tab/newline/CR stay; the rest of C0 plus
+# DEL becomes a space.
+_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _clean_text(value, limit: int) -> str:
+    return _CTRL_RE.sub(" ", str(value or ""))[:limit]
+
+
 def _sanitize_fix(fix: dict | None) -> dict:
     out: dict = {}
     for key, limit in FIX_LIMITS.items():
         if fix and fix.get(key):
-            out[key] = str(fix[key])[:limit]
+            out[key] = _clean_text(fix[key], limit)
     return out
 
 _LOG_RE = re.compile(r"\[\s*\d+\.\d+\]|^NVRM:| kernel: |^\w{3}\s+\d+\s+\d{2}:\d{2}:\d{2}")
@@ -313,8 +324,8 @@ class KnownIssueStore:
         if row is not None:
             return False
         fix = _sanitize_fix(fix)
-        title = (title or "")[:TITLE_LEN]
-        root_cause = (root_cause or "")[:ROOT_CAUSE_LEN]
+        title = _clean_text(title, TITLE_LEN)
+        root_cause = _clean_text(root_cause, ROOT_CAUSE_LEN)
         dup = None
         # Versioned documentation entries are distinct issues even when they
         # share a structural signature (e.g. two NVMe known/fixed entries).
@@ -616,7 +627,8 @@ class KnownIssueStore:
             "UPDATE known_issues SET symptom=?, root_cause=?, fix_json=?, "
             "log_snippets_json=?, confidence=?, extracted=1, extracted_at=?, "
             "extraction_model=? WHERE id=?",
-            (str(symptom or "")[:ROOT_CAUSE_LEN], str(root_cause or "")[:ROOT_CAUSE_LEN],
+            (_clean_text(symptom, ROOT_CAUSE_LEN),
+             _clean_text(root_cause, ROOT_CAUSE_LEN),
              json.dumps(fix, ensure_ascii=False),
              json.dumps([str(s)[:200] for s in (log_snippets or [])[:4]],
                         ensure_ascii=False),

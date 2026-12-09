@@ -228,3 +228,43 @@ def test_lazy_extract_budget_bounds_first_diagnosis(tmp_path, monkeypatch):
         "lazy_extract": True, "max_lazy_extract": 10,
         "lazy_extract_budget": 1})
     assert fetches == [] and out is matches
+
+
+def test_lazy_extract_failure_skips_only_that_record(tmp_path, monkeypatch):
+    from dmesg_agent.plugins import context_known_issues as mod
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    # two distinct fingerprints, else the second upsert merges into the first
+    assert store.upsert(source="lore", source_id="m1", url="",
+                        title="nvme timeout report",
+                        classification=classify_text("nvme timeout", LOG))
+    assert store.upsert(source="lore", source_id="m2", url="",
+                        title="oom kill report",
+                        classification=classify_text(
+                            "Out of memory: Killed process 1234 (chrome)",
+                            "[  123.456] Out of memory: Killed process 1234 (chrome)"))
+    store.close()
+    store = KnownIssueStore(db)
+    matches = [{"id": r["id"], "extracted": 0, "title": r["title"], "fix": {}}
+               for r in sorted(store.list(), key=lambda r: r["id"])]
+    calls: list = []
+
+    def fake_extract(client, title, body, retries=0):
+        calls.append(title)
+        if len(calls) == 1:
+            raise RuntimeError("endpoint hiccup")
+        return {"symptom": "s", "root_cause": "r", "fix": {},
+                "log_snippets": [], "confidence": 0.5}
+
+    monkeypatch.setattr(mod, "fetch_source", lambda row, cache=None: ("sub", "body"))
+    monkeypatch.setattr(mod, "extract_issue", fake_extract)
+    monkeypatch.setattr(mod, "Client", lambda cfg: SimpleNamespace(last_model="t"))
+    monkeypatch.setattr(mod, "load_config", lambda **kw: object())
+    ctx = SimpleNamespace(args=SimpleNamespace(
+        no_lazy_extract=False, lazy_extract=True, provider=None,
+        base_url=None, model=None, api_key=None))
+    cfg = {"lazy_extract": True, "max_lazy_extract": 5}
+    out = mod._lazy_extract(ctx, store, matches, cfg)
+    assert len(calls) == 2  # the first failure did not stop the second
+    assert out[0]["extracted"] == 0 and out[1]["extracted"] == 1
+    store.close()

@@ -73,6 +73,16 @@ def test_lore_oversized_download_is_skipped(monkeypatch):
         {"source": "lore", "source_id": "m@x", "title": "t"}) is None
 
 
+def test_fetch_lore_rejects_gzip_bomb(monkeypatch):
+    # A tiny download that expands past the cap must be refused, not buffered
+    monkeypatch.setattr(source_fetch, "MAX_BYTES", 1024)
+    bomb = gzip.compress(b"A" * 8192)
+    monkeypatch.setattr(source_fetch.urllib.request, "urlopen",
+                        lambda req, timeout=None: _Resp(bomb))
+    row = {"source": "lore", "source_id": "m@x", "title": "t", "urls": []}
+    assert source_fetch.fetch_source(row) is None
+
+
 def test_malformed_headers_and_bodies_are_tolerated(monkeypatch):
     def broken(value):
         raise ValueError("bad header")

@@ -13,6 +13,7 @@ record as an index-only lead.
 from __future__ import annotations
 
 import gzip
+import io
 import mailbox
 import tempfile
 import urllib.parse
@@ -73,7 +74,12 @@ def _fetch_lore(row: dict, cache: dict | None = None
     if len(raw) > MAX_BYTES:
         return None
     if raw[:2] == b"\x1f\x8b":
-        raw = gzip.decompress(raw)
+        # Bound the decompressed size too: a 32 MB download must not expand
+        # into a memory-exhausting gzip bomb.
+        with gzip.GzipFile(fileobj=io.BytesIO(raw)) as gz:
+            raw = gz.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            return None
     fd, tmp = tempfile.mkstemp(suffix=".mbox")
     Path(tmp).write_bytes(raw)
     found: tuple[str, str] | None = None

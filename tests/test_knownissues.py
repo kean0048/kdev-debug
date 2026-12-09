@@ -699,3 +699,24 @@ def test_extraction_survives_flaky_llm_calls(tmp_path, monkeypatch):
     assert not state["disabled"]
     learn_mod._extract_row(store, row, "t", "b", None, args, state)
     assert state["disabled"]
+
+
+def test_stored_text_strips_control_characters(tmp_path):
+    # KB text is re-injected into prompts/reports: control bytes from
+    # untrusted mail must not survive into the store (tab stays).
+    store = KnownIssueStore(tmp_path / "ki.db")
+    c = classify_text("nvme timeout", "")
+    assert store.upsert(source="lore", source_id="m1", url="https://lore/1",
+                        title="nvme\x00 ti\x1b[31mme", classification=c,
+                        root_cause="ra\x07ce", fix={"workaround": "w\x01ork"})
+    row = store.get_by_source_id("lore", "m1")
+    assert "\x00" not in row["title"] and "\x1b" not in row["title"]
+    assert "\x07" not in row["root_cause"]
+    assert "\x01" not in row["fix"]["workaround"]
+    store.set_extraction(row["id"], symptom="s\x00ym", root_cause="r\x08c",
+                         fix={"commit": "abc\x09def"}, log_snippets=[],
+                         confidence=0.5)
+    fresh = store.get(row["id"])
+    assert "\x00" not in fresh["symptom"] and "\x08" not in fresh["root_cause"]
+    assert "\t" in fresh["fix"]["commit"]  # tabs are not control noise
+    store.close()

@@ -765,6 +765,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
             make_stream=ctx.make_stream, history_text=ctx.history_text,
             facts_text=ctx.facts_text, issue_text=ctx.issue_text,
             known_issues_text=ctx.known_issues_text,
+            known_issue_ids=[m["id"] for m in ctx.known_issues
+                             if isinstance(m, dict) and m.get("id") is not None],
             memory_text=ctx.memory_text,
             matrix_text=ctx.matrix_text,
             required_signals=required_signals)

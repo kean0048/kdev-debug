@@ -52,6 +52,7 @@ def _check_evidences(items: list, field: str, label: str, corpus: Corpus, errors
 SEVERITIES = {"critical", "high", "medium", "low"}
 ATTRIBUTIONS = {"driver", "kernel", "firmware", "bios", "userspace",
                 "hardware", "platform", "unknown"}
+KB_USAGE_STATES = {"applied", "considered", "rejected"}
 
 
 def _check_attribution(f: dict, i: int, errors: list[str]) -> None:
@@ -70,6 +71,61 @@ def _check_attribution(f: dict, i: int, errors: list[str]) -> None:
             f"{'/'.join(sorted(ATTRIBUTIONS))}, got {text[:40]!r}")
 
 
+def _check_known_issue_usage(result: dict, known_issue_ids: list | None,
+                             errors: list[str]) -> None:
+    """Rule 8 needs teeth: when KB records were injected, the model must
+    account for every one — an unauditable usage claim (skipped, invented or
+    free-form) is the same gap severity/next_steps enforcement closed."""
+    usage = result.get("known_issue_usage")
+    if known_issue_ids is None:
+        return  # caller does not track injections; nothing to audit against
+    ids: set[int] = set()
+    for raw in known_issue_ids:
+        try:
+            ids.add(int(raw))
+        except (TypeError, ValueError):
+            continue
+    if not ids:
+        if isinstance(usage, list) and usage:
+            errors.append("known_issue_usage was filled, but no known-issue records "
+                          "were injected; never invent record ids or usage claims")
+        return
+    if not isinstance(usage, list):
+        errors.append("known_issue_usage must be an array with one entry per injected "
+                      "known-issue record id (rule 8)")
+        return
+    seen: set[int] = set()
+    for i, u in enumerate(usage):
+        if not isinstance(u, dict):
+            errors.append(f"known_issue_usage[{i}] must be an object")
+            continue
+        try:
+            uid = int(u.get("id"))
+        except (TypeError, ValueError):
+            errors.append(f"known_issue_usage[{i}].id must be an integer record id, "
+                          f"got {u.get('id')!r}")
+            continue
+        if uid not in ids:
+            errors.append(f"known_issue_usage[{i}] references record #{uid}, which was "
+                          f"not injected (injected ids: {sorted(ids)}); never invent ids")
+            continue
+        if uid in seen:
+            errors.append(f"known_issue_usage[{i}] duplicates record #{uid}; "
+                          f"one entry per id")
+        seen.add(uid)
+        if str(u.get("used", "")).strip().lower() not in KB_USAGE_STATES:
+            errors.append(f"known_issue_usage[{i}].used must be one of "
+                          f"{'/'.join(sorted(KB_USAGE_STATES))}, "
+                          f"got {u.get('used')!r}")
+        if not str(u.get("why", "")).strip():
+            errors.append(f"known_issue_usage[{i}] needs a one-line why (how the record "
+                          f"shaped — or did not shape — the diagnosis)")
+    missing = sorted(ids - seen)
+    if missing:
+        errors.append(f"known_issue_usage is missing the injected record id(s) "
+                      f"{missing}; every injected record needs exactly one entry")
+
+
 def _tier_text(result: dict) -> str:
     """All three tiers' content as one lowercase blob (coverage matching)."""
     parts = []
@@ -81,7 +137,8 @@ def _tier_text(result: dict) -> str:
 
 
 def validate_analysis(result: dict, corpus_lines: list[str],
-                      required_signals: dict[str, tuple[str, ...]] | None = None
+                      required_signals: dict[str, tuple[str, ...]] | None = None,
+                      known_issue_ids: list | None = None
                       ) -> list[str]:
     """corpus = original log lines + collected scan/prefetch output lines.
 
@@ -89,6 +146,10 @@ def validate_analysis(result: dict, corpus_lines: list[str],
     signal selected a suspicious segment and must be addressed in some tier
     (finding, inconclusive concern, or dismissal) — otherwise this feeds a
     targeted retry instead of trusting a silent omission.
+
+    `known_issue_ids` are the record ids injected as external context (None =
+    not tracked): every injected id must then carry exactly one auditable
+    `known_issue_usage` entry, and no entry may reference an un-injected id.
     """
     errors: list[str] = []
     corpus = Corpus(corpus_lines)
@@ -133,6 +194,7 @@ def validate_analysis(result: dict, corpus_lines: list[str],
                     f"triage signal {name!r} selected a suspicious log segment, but "
                     f"no finding, inconclusive concern or dismissal addresses it; "
                     f"cover it explicitly (a dismissal needs a verbatim counter-quote)")
+    _check_known_issue_usage(result, known_issue_ids, errors)
     return errors
 
 
@@ -141,6 +203,7 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
                  scan_text: str = "", make_stream=None,
                  history_text: str = "", facts_text: str = "",
                  issue_text: str = "", known_issues_text: str = "",
+                 known_issue_ids: list | None = None,
                  memory_text: str = "",
                  matrix_text: str = "",
                  required_signals: dict[str, tuple[str, ...]] | None = None
@@ -160,7 +223,8 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
         cb = make_stream(f"analysis attempt {attempt + 1}") if make_stream else None
         answer = client.chat(msgs, stream_cb=cb)
         result = parse_json_response(answer)
-        errors = (validate_analysis(result, log_lines, required_signals)
+        errors = (validate_analysis(result, log_lines, required_signals,
+                                    known_issue_ids)
                   if result is not None
                   else ["output is not a valid JSON object"])
         if not errors:

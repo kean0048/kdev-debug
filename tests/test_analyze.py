@@ -79,6 +79,49 @@ def test_validate_dismissed_needs_counter_evidence():
     assert any("counter_evidence_quote" in e for e in validate_analysis(r, LOG))
 
 
+def test_validate_known_issue_usage_contract():
+    r = good_result()
+    # records injected, usage missing entirely
+    errors = validate_analysis(r, LOG, known_issue_ids=[1, 2])
+    assert any("known_issue_usage" in e for e in errors)
+    # complete and legal (a string id is accepted)
+    r["known_issue_usage"] = [
+        {"id": 1, "used": "applied", "why": "shaped the root cause"},
+        {"id": "2", "used": "considered", "why": "not decisive"},
+    ]
+    assert validate_analysis(r, LOG, known_issue_ids=[1, 2]) == []
+    # fabricated id, illegal used, empty why, duplicate, missing coverage
+    r["known_issue_usage"] = [
+        {"id": 99, "used": "applied", "why": "x"},
+        {"id": 1, "used": "maybe", "why": ""},
+        {"id": 1, "used": "rejected", "why": "dup"},
+    ]
+    errors = validate_analysis(r, LOG, known_issue_ids=[1, 2])
+    assert any("#99" in e for e in errors)
+    assert any("used" in e for e in errors)
+    assert any("why" in e for e in errors)
+    assert any("duplicates" in e for e in errors)
+    assert any("missing" in e for e in errors)  # #2 never accounted for
+    # usage without any injection is fabrication
+    r2 = good_result()
+    r2["known_issue_usage"] = [{"id": 1, "used": "applied", "why": "x"}]
+    assert any("never invent" in e
+               for e in validate_analysis(r2, LOG, known_issue_ids=[]))
+    # None = caller does not track injections; usage is not enforced
+    assert validate_analysis(good_result(), LOG) == []
+
+
+def test_run_analysis_retries_on_bad_known_issue_usage():
+    bad = json.dumps(good_result())  # schema-valid but no usage entries
+    good = json.dumps({**good_result(), "known_issue_usage": [
+        {"id": 7, "used": "rejected", "why": "different issue"}]})
+    client = FakeClient([bad, good])
+    result, _ = run_analysis(client, RawBundle(dmesg_text=""), "", "", LOG,
+                             known_issue_ids=[7])
+    assert result["summary"] == "ok"
+    assert "known_issue_usage" in client.calls[-1][-1]["content"]
+
+
 def test_run_analysis_retries_with_feedback():
     bad = json.dumps({"summary": "x", "findings": [{"title": "t", "evidence": [{"quote": "nope"}]}],
                       "inconclusive_concerns": [], "dismissed_concerns": []})
