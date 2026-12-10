@@ -56,6 +56,12 @@ _DEFAULT_KNOWN_ISSUE_CONFIG = {
     # seconds the diagnosis may spend on on-demand extraction (0 = no limit);
     # bounds first-diagnosis latency, leftover matches stay index-only
     "lazy_extract_budget": 90,
+    # retention: the store only grows and every diagnosis scans it in full,
+    # so past this record count the least valuable rows are evicted
+    # (versioned/fixed/applied records and a grace window are never evicted;
+    # 0 disables pruning)
+    "max_records": 20000,
+    "prune_protect_days": 30,
     "weights": _DEFAULT_MATCH_WEIGHTS,
 }
 
@@ -72,7 +78,8 @@ def _project_known_issue_defaults() -> dict:
     weights = dict(_DEFAULT_MATCH_WEIGHTS)
     if isinstance(raw, dict):
         for key in ("top_matches", "lazy_extract", "max_lazy_extract",
-                    "lazy_extract_budget"):
+                    "lazy_extract_budget", "max_records",
+                    "prune_protect_days"):
             if key in raw:
                 config[key] = raw[key]
         if isinstance(raw.get("weights"), dict):
@@ -154,10 +161,13 @@ def load_known_issue_config() -> dict:
         "lazy_extract": DEFAULT_KNOWN_ISSUE_CONFIG["lazy_extract"],
         "max_lazy_extract": DEFAULT_KNOWN_ISSUE_CONFIG["max_lazy_extract"],
         "lazy_extract_budget": DEFAULT_KNOWN_ISSUE_CONFIG["lazy_extract_budget"],
+        "max_records": DEFAULT_KNOWN_ISSUE_CONFIG["max_records"],
+        "prune_protect_days": DEFAULT_KNOWN_ISSUE_CONFIG["prune_protect_days"],
         "weights": dict(DEFAULT_MATCH_WEIGHTS),
     }
     if isinstance(raw, dict):
-        for key in ("top_matches", "max_lazy_extract", "lazy_extract_budget"):
+        for key in ("top_matches", "max_lazy_extract", "lazy_extract_budget",
+                    "max_records", "prune_protect_days"):
             try:
                 value = int(raw.get(key, config[key]))
             except (TypeError, ValueError):
@@ -177,6 +187,8 @@ def load_known_issue_config() -> dict:
     config["top_matches"] = max(1, config["top_matches"])
     config["max_lazy_extract"] = max(0, config["max_lazy_extract"])
     config["lazy_extract_budget"] = max(0, config["lazy_extract_budget"])
+    config["max_records"] = max(0, config["max_records"])
+    config["prune_protect_days"] = max(0, config["prune_protect_days"])
     return config
 
 

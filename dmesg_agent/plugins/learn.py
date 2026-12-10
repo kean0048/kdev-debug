@@ -30,7 +30,7 @@ from email.header import decode_header, make_header
 from pathlib import Path
 
 from .. import __version__
-from ..config import load_config
+from ..config import load_config, load_known_issue_config
 from ..extractor import compact_message, extract_issue
 from ..ingest_catalog import (
     CATALOG,
@@ -39,7 +39,8 @@ from ..ingest_catalog import (
     resolve_ids,
     selected_entries,
 )
-from ..knownissues import Classification, KnownIssueStore, classify_text, is_noise_issue
+from ..knownissues import (Classification, KnownIssueStore, classify_text,
+                           default_store_path, is_noise_issue)
 from ..knownissues import series_key as series_key_for
 from ..llm import Client
 from ..providers import provider_choices
@@ -301,6 +302,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "year, newest first (default: the last two years)")
     p.add_argument("--list", action="store_true",
                    help="list the built-in catalog entries and exit")
+    p.add_argument("--prune", action="store_true",
+                   help="bound the store now: evict the least valuable "
+                        "records past the configured cap, then exit")
+    p.add_argument("--prune-dry", action="store_true",
+                   help="show what --prune would evict without changing "
+                        "the store")
     p.add_argument("--refresh", action="store_true",
                    help="re-check work items even if recently completed")
     p.add_argument("--refresh-days", type=int, default=30, metavar="N",
@@ -651,6 +658,32 @@ def _ingest(store: KnownIssueStore, issues: list[dict], args,
     return {"new": new, "dedup": dedup, "filtered": filtered}
 
 
+def _print_prune_report(report: dict, dry: bool = False) -> None:
+    if not report.get("cap"):
+        print("prune: store cap disabled (known_issues.max_records = 0)",
+              file=sys.stderr)
+        return
+    verb = "would evict" if dry else "evicted"
+    print(f"prune: {report['total_before']} record(s), cap {report['cap']} "
+          f"→ {verb} {report['evicted']}; {report['total_after']} remain "
+          f"(versioned/fixed/applied records and records ingested within the "
+          f"grace window are never evicted)", file=sys.stderr)
+    if report.get("note"):
+        print(f"prune: {report['note']}", file=sys.stderr)
+
+
+def _auto_prune(store: KnownIssueStore) -> None:
+    """Bound the store after ingest (config max_records; 0 = disabled)."""
+    try:
+        cfg = load_known_issue_config()
+        report = store.prune(int(cfg["max_records"]),
+                             int(cfg["prune_protect_days"]))
+        if report["evicted"]:
+            _print_prune_report(report)
+    except Exception as e:
+        print(f"warning: prune failed ({e})", file=sys.stderr)
+
+
 @register("command", order=20,
           description="ingest community issues (lore mbox) into the known-issue store")
 def learn(argv: list[str]) -> int:
@@ -679,6 +712,22 @@ def learn(argv: list[str]) -> int:
         print("error: --tracker-query is required with "
               "--bugzilla/--launchpad/--gitlab", file=sys.stderr)
         return 2
+    if args.prune or args.prune_dry:
+        db_path = args.db or default_store_path()
+        if not Path(db_path).exists():
+            print(f"prune: no known-issue store at {db_path} yet",
+                  file=sys.stderr)
+            return 0
+        store = KnownIssueStore(args.db)
+        try:
+            cfg = load_known_issue_config()
+            report = store.prune(int(cfg["max_records"]),
+                                 int(cfg["prune_protect_days"]),
+                                 dry_run=args.prune_dry)
+            _print_prune_report(report, dry=args.prune_dry)
+        finally:
+            store.close()
+        return 0
     store = KnownIssueStore(args.db)
     seen: set[tuple[str, str]] = set()
     failed = False
@@ -1101,6 +1150,7 @@ def learn(argv: list[str]) -> int:
             # highest-priority candidates, not on whichever batch came first.
             if args.extract and pending_extractions:
                 _flush_extractions(store, pending_extractions, client, args, state)
+            _auto_prune(store)
             st = store.stats()
             print(f"learn: +{total['new']} new, {total['dedup']} dedup, "
                   f"{total['filtered']} noise filtered, {state['extracted']} extracted "

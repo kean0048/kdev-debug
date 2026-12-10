@@ -53,6 +53,22 @@ def _detect_rhel_version(ctx) -> str | None:
     return None
 
 
+def _feedback_usage(store_path, usage: list[dict]) -> None:
+    """Write the model's usage verdicts back into the store.
+
+    `applied` records gain value for the retention policy (`prune`); the
+    feedback must never break the run, so every failure is a warning.
+    """
+    if not store_path or not Path(str(store_path)).exists():
+        return
+    try:
+        with KnownIssueStore(store_path) as store:
+            store.record_usage(usage)
+    except Exception as e:
+        print(f"warning: known-issue usage feedback failed ({e})",
+              file=sys.stderr)
+
+
 def _reload(store, matches: list[dict]) -> list[dict]:
     """Re-read rows after lazy extraction, keeping match metadata."""
     out: list[dict] = []
@@ -175,6 +191,12 @@ def known_issues(ctx) -> None:
                 queries, limit=top_n, weights=weights,
                 version_filter=rhel_version) if queries else []
             matches = _lazy_extract(ctx, store, matches, cfg)
+            try:
+                # retention feedback: these records proved their index useful
+                store.record_matches([m["id"] for m in matches])
+            except Exception as e:
+                print(f"warning: known-issue match feedback failed ({e})",
+                      file=sys.stderr)
     except Exception as e:  # a recall failure must not break diagnosis
         ctx.known_issues_meta = {"status": "error", "store": str(db),
                                  "error": f"{type(e).__name__}: {e}"}
@@ -206,4 +228,5 @@ def known_issues_trace(ctx) -> None:
     usage = ctx.result.get("known_issue_usage")
     if isinstance(usage, list):
         meta["usage"] = [u for u in usage if isinstance(u, dict)]
+        _feedback_usage(meta.get("store"), meta["usage"])
     ctx.result["known_issues"] = meta

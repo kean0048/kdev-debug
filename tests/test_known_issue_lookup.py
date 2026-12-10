@@ -117,6 +117,35 @@ def test_post_attaches_recall_trace_and_model_usage():
     assert "known_issues" not in disabled.result
 
 
+def test_recall_writes_match_feedback(tmp_path):
+    from dmesg_agent.plugins.context_known_issues import known_issues
+    db = _store_with_issue(tmp_path)
+    known_issues(_ctx(db))
+    store = KnownIssueStore(db)
+    row = store.get(1)
+    assert row["match_count"] == 1
+    assert row["last_matched_at"]
+    store.close()
+
+
+def test_post_hook_writes_applied_usage_back(tmp_path):
+    from dmesg_agent.plugins.context_known_issues import known_issues_trace
+    db = _store_with_issue(tmp_path)
+    ctx = SimpleNamespace(
+        result={"known_issue_usage": [
+            {"id": 1, "used": "applied", "why": "the reset race matches"},
+            {"id": 1, "used": "considered", "why": "ignored"},
+            {"id": 2, "used": "applied", "why": "ghost record"},
+        ]},
+        known_issues_meta={"status": "matched", "store": str(db),
+                           "matches": [{"id": 1}]})
+    known_issues_trace(ctx)
+    store = KnownIssueStore(db)
+    assert store.get(1)["use_count"] == 1  # applied only, counted once
+    assert store.get(1)["last_used_at"]
+    store.close()
+
+
 def test_unextracted_record_is_still_recalled_as_a_lead(tmp_path):
     from dmesg_agent.plugins.context_known_issues import known_issues
     db = tmp_path / "ki.db"

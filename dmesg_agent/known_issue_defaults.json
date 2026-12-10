@@ -4,6 +4,8 @@
     "lazy_extract": false,
     "max_lazy_extract": 10,
     "lazy_extract_budget": 90,
+    "max_records": 20000,
+    "prune_protect_days": 30,
     "weights": {
       "base": 5.0,
       "exact_fingerprint": 1.0,

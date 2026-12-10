@@ -22,7 +22,7 @@ import re
 import sqlite3
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .config import DEFAULT_MATCH_WEIGHTS
@@ -216,6 +216,10 @@ CREATE TABLE IF NOT EXISTS known_issues (
   version_tag TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'unknown',
   ingested_at TEXT NOT NULL,
+  match_count INTEGER NOT NULL DEFAULT 0,
+  last_matched_at TEXT NOT NULL DEFAULT '',
+  use_count INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT NOT NULL DEFAULT '',
   UNIQUE(source, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_ki_class ON known_issues(subsystem, fault_class);
@@ -253,6 +257,11 @@ class KnownIssueStore:
             "extraction_model": "TEXT NOT NULL DEFAULT ''",
             "source_date": "TEXT NOT NULL DEFAULT ''",
             "version_tag": "TEXT NOT NULL DEFAULT ''",
+            # retention feedback (value signals for prune)
+            "match_count": "INTEGER NOT NULL DEFAULT 0",
+            "last_matched_at": "TEXT NOT NULL DEFAULT ''",
+            "use_count": "INTEGER NOT NULL DEFAULT 0",
+            "last_used_at": "TEXT NOT NULL DEFAULT ''",
         }
         for name, ddl in migrations.items():
             if name not in cols:  # migrate an earlier stage-1 DB
@@ -634,6 +643,113 @@ class KnownIssueStore:
                         ensure_ascii=False),
              max(0.0, min(1.0, float(confidence or 0.0))), _now(), model, issue_id))
         self._commit()
+
+    # ---------------------------------------------------------- retention
+
+    def record_matches(self, ids: list[int]) -> None:
+        """Feedback: these records were injected as top matches of a diagnosis.
+
+        Match history is a value signal for `prune`: a record the recall keeps
+        surfacing for real problems has proven its index is useful, even if no
+        model ever declared it applied.
+        """
+        clean = []
+        for value in ids or []:
+            try:
+                clean.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        if not clean:
+            return
+        placeholders = ",".join("?" * len(clean))
+        self._conn.execute(
+            "UPDATE known_issues SET match_count = match_count + 1, "
+            f"last_matched_at = ? WHERE id IN ({placeholders})",
+            [_now(), *clean])
+        self._commit()
+
+    def record_usage(self, usage: list[dict]) -> int:
+        """Feedback: the model declared how it used each injected record.
+
+        Only `applied` counts as value — `considered`/`rejected` mean the
+        record was seen but not needed, which is no reason to keep it longer.
+        Unknown ids are ignored (they simply do not exist). Returns the number
+        of records touched.
+        """
+        applied: list[int] = []
+        for entry in usage or []:
+            if not isinstance(entry, dict) or entry.get("used") != "applied":
+                continue
+            try:
+                applied.append(int(entry.get("id")))
+            except (TypeError, ValueError):
+                continue
+        touched = 0
+        now = _now()
+        for issue_id in dict.fromkeys(applied):  # dedupe, keep order
+            cur = self._conn.execute(
+                "UPDATE known_issues SET use_count = use_count + 1, "
+                "last_used_at = ? WHERE id = ?", (now, issue_id))
+            touched += cur.rowcount
+        if touched:
+            self._commit()
+        return touched
+
+    def prune(self, max_records: int, protect_days: int = 30,
+              dry_run: bool = False) -> dict:
+        """Bound the store: evict the least valuable records past the cap.
+
+        The store only grows (upsert merges duplicates, never deletes), and
+        every diagnosis scans it in full — retention is what keeps recall
+        latency and disk bounded.
+
+        Never evicted: version-tagged docs (curated, version-gated at recall),
+        `status='fixed'`, records the model actually applied (`use_count>0`),
+        and anything ingested within `protect_days` (a fresh record has not
+        had time to prove value; without the grace window a capped store
+        would evict the very batch that was just ingested). Among the rest,
+        eviction runs least-valuable-first: unextracted and pointer-less
+        records first, then by match history, oldest ingest first.
+
+        `max_records <= 0` disables pruning. `dry_run` computes the report
+        without touching the database.
+        """
+        total = self.count()
+        report = {"total_before": total, "cap": int(max_records),
+                  "evicted": 0, "dry_run": bool(dry_run),
+                  "total_after": total}
+        if max_records <= 0 or total <= max_records:
+            return report
+        cutoff = (datetime.now(timezone.utc)
+                  - timedelta(days=max(0, int(protect_days)))
+                  ).strftime("%Y-%m-%dT%H:%M:%SZ")
+        evict_count = total - int(max_records)
+        rows = self._conn.execute(
+            "SELECT id FROM known_issues "
+            "WHERE version_tag = '' AND status <> 'fixed' AND use_count = 0 "
+            "AND ingested_at < ? "
+            # least valuable first: 0/1 encodings sort unextracted,
+            # pointer-less and unmatched records to the front; then oldest.
+            "ORDER BY (extracted = 1) ASC, (fix_json <> '{}') ASC, "
+            "match_count ASC, ingested_at ASC LIMIT ?",
+            (cutoff, evict_count)).fetchall()
+        ids = [row["id"] for row in rows]
+        if not ids:
+            report["note"] = ("every record is protected (versioned, fixed, "
+                              "applied, or within the grace window)")
+            return report
+        if not dry_run:
+            placeholders = ",".join("?" * len(ids))
+            with self.batch():
+                self._conn.execute(
+                    f"DELETE FROM known_issues WHERE id IN ({placeholders})",
+                    ids)
+            # VACUUM reclaims the freed pages (it cannot run inside a
+            # transaction; batch() has committed by now).
+            self._conn.execute("VACUUM")
+        report["evicted"] = len(ids)
+        report["total_after"] = total - len(ids)
+        return report
 
     def count(self) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM known_issues").fetchone()[0]

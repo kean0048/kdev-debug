@@ -54,6 +54,27 @@ def test_known_issue_config_merges_and_preserves(tmp_path, monkeypatch):
     assert data["provider"] == "local"
 
 
+def test_retention_keys_default_and_override(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    config = cfg_mod.load_known_issue_config()
+    assert config["max_records"] == 20000
+    assert config["prune_protect_days"] == 30
+    path = cfg_mod.config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"known_issues": {
+        "max_records": 500, "prune_protect_days": 7}}))
+    config = cfg_mod.load_known_issue_config()
+    assert config["max_records"] == 500
+    assert config["prune_protect_days"] == 7
+    # negative values are invalid and ignored (the established file-config
+    # semantics): the project defaults survive
+    path.write_text(json.dumps({"known_issues": {
+        "max_records": -5, "prune_protect_days": -1}}))
+    config = cfg_mod.load_known_issue_config()
+    assert config["max_records"] == 20000
+    assert config["prune_protect_days"] == 30
+
+
 def test_file_config_roundtrip(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)
     cfg_mod.set_file_config("base_url", "http://10.0.0.9:8080")

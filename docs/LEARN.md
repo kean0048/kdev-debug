@@ -29,6 +29,7 @@ thread/patch text is never kept.
 | subsystem + fault_class | L1/L2 index | — |
 | title / root_cause / fix | offline summary + lookup pointer | 140 / 200 chars; fix = commit / url / bug / version / workaround |
 | urls | external pointer | — |
+| match_count / use_count + timestamps | retention value signals (fed back from diagnoses) | integers |
 
 `fix` is a pointer, not a summary: a commit hash, source URL, bug/issue number,
 fixed version or a short workaround (each bounded). Comments, patch bodies and
@@ -242,7 +243,10 @@ asked to declare `known_issue_usage` per injected id (`applied` / `considered`
 / `rejected` + why); the report's **Appendix: community known-issue recall**
 shows those declarations next to the match reason, source segment and upstream
 link. Zero matches and a missing store are reported explicitly, so "the
-community store made no difference here" is visible instead of implied.
+community store made no difference here" is visible instead of implied. The
+declarations are also written back to the store as retention value, and every
+injected record gains match feedback (see
+[Retention](#retention-bounding-the-store)).
 
 An unextracted record is still recalled: the prompt labels it `report only:
 no extracted cause/fix` and the report's Record column says `index only`. That
@@ -253,12 +257,50 @@ Flags: `--known-issues-db PATH` (or `DMESG_AGENT_KNOWN_ISSUES_DB`),
 `--no-known-issues`, and `--no-lazy-extract`. With no store present the plugin
 is a no-op, so a fresh install behaves exactly as before.
 
-Scoring, top-N and lazy extraction default to the versioned project file
-`dmesg_agent/known_issue_defaults.json` (shipped in the wheel); a
+Scoring, top-N, lazy extraction and retention default to the versioned project
+file `dmesg_agent/known_issue_defaults.json` (shipped in the wheel); a
 `known_issues` section in `~/.config/dmesg-agent/config.json` is optional and
 overrides any subset (`top_matches`, `lazy_extract`, `max_lazy_extract`,
-`weights`). `learn`'s `--extract` still exists for pre-warming, but
-diagnosis-time lazy extraction is the default path.
+`max_records`, `prune_protect_days`, `weights`). `learn`'s `--extract` still
+exists for pre-warming, but diagnosis-time lazy extraction is the default path.
+
+## Retention: bounding the store
+
+The store only grows (dedup merges rows, nothing deletes), and every diagnosis
+scans it in full — retention is what keeps recall latency and disk bounded.
+Value is fed back from real diagnoses:
+
+- **match feedback** — every record injected as a top match gains
+  `match_count` / `last_matched_at` (written by the recall plugin);
+- **usage feedback** — the model's `known_issue_usage` declarations are written
+  back after the run: `applied` increments `use_count`; `considered` /
+  `rejected` mean "seen but not needed" and add no value.
+
+`KnownIssueStore.prune(max_records, protect_days, dry_run)` evicts the least
+valuable records once the store passes the cap. **Never evicted:**
+version-tagged docs (curated, version-gated at recall), `status='fixed'`,
+records the model applied (`use_count > 0`), and anything ingested within
+`protect_days` — a fresh record has not had time to prove value, and without
+the grace window a capped store would evict the batch that was just ingested.
+Among the rest, eviction runs least-valuable-first: unextracted and
+pointer-less records first, then by match history, oldest ingest first. A real
+prune ends with `VACUUM`, so the file actually shrinks.
+
+| key | default | meaning |
+|---|---|---|
+| `max_records` | 20000 | store cap; `0` disables pruning |
+| `prune_protect_days` | 30 | grace window for freshly ingested records |
+
+Pruning runs automatically at the end of every `learn` pass (silent while
+under the cap), and on demand:
+
+```bash
+dmesg-agent learn --prune        # evict now, print the report
+dmesg-agent learn --prune-dry    # show what would be evicted, change nothing
+```
+
+`--prune` against a store that does not exist yet is a no-op — it never
+creates an empty store.
 
 ## RHEL versioned documentation (known/fixed issues)
 
@@ -294,7 +336,8 @@ previous store from the workflow cache, runs the same catalog (`learn`, the
 default action) against lore and Bugzilla (512 MB budget, `--refresh-days 7`
 re-probes finished windows while keeping extracted data), checkpoints the
 SQLite WAL, saves the store back to the cache and uploads the
-`known-issues-db` artifact. Download it and pass `--known-issues-db`. When the
+`known-issues-db` artifact. The automatic post-ingest prune (see
+[Retention](#retention-bounding-the-store)) keeps the cached store bounded. Download it and pass `--known-issues-db`. When the
 repository has a `MINIMAX_API_KEY` secret, the scheduled run additionally
 LLM-extracts root causes and fix pointers for the top-scoring candidates
 (`--extract --max-extract 200 --provider minimax-cn`); without a key,

@@ -1,4 +1,5 @@
 import gzip
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -177,6 +178,7 @@ def test_learn_parser_defaults():
     p = build_parser()
     args = p.parse_args(["--mbox", "x.mbox"])
     assert args.source == "lore" and args.interval == 3600 and not args.loop
+    assert not args.prune and not args.prune_dry
 
 
 def test_learn_registered():
@@ -720,3 +722,206 @@ def test_stored_text_strips_control_characters(tmp_path):
     assert "\x00" not in fresh["symptom"] and "\x08" not in fresh["root_cause"]
     assert "\t" in fresh["fix"]["commit"]  # tabs are not control noise
     store.close()
+
+
+# ------------------------------------------------------------- retention
+
+def _recent_iso(days_ago=1):
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)
+            ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _seed_row(store, source_id, *, ingested_at="2020-01-01T00:00:00Z",
+              extracted=0, fix="{}", status="unknown", version_tag="",
+              use_count=0, match_count=0):
+    """Direct row insert.
+
+    Prune fixtures need full control of the value signals, and `upsert`'s
+    fingerprint dedup would merge identical classifications into one row.
+    """
+    store._conn.execute(
+        "INSERT INTO known_issues(source, source_id, ingested_at, extracted, "
+        "fix_json, status, version_tag, use_count, match_count) "
+        "VALUES(?,?,?,?,?,?,?,?,?)",
+        ("test", source_id, ingested_at, extracted, fix, status,
+         version_tag, use_count, match_count))
+    store._commit()
+    return source_id
+
+
+def _source_ids(store):
+    return {row["source_id"] for row in store.list(limit=1000)}
+
+
+def test_prune_under_cap_is_noop(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    for i in range(5):
+        _seed_row(store, f"m{i}")
+    report = store.prune(10)
+    assert report["evicted"] == 0
+    assert report["total_after"] == 5
+    assert store.count() == 5
+    store.close()
+
+
+def test_prune_order_values_least_valuable_first(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    _seed_row(store, "matched", match_count=5)
+    _seed_row(store, "fixed-pointer", fix='{"commit": "abc123"}')
+    _seed_row(store, "extracted", extracted=1)
+    _seed_row(store, "plain")
+    report = store.prune(3)  # 4 records, cap 3 → evict the plain one
+    assert report["evicted"] == 1
+    assert _source_ids(store) == {"matched", "fixed-pointer", "extracted"}
+    store.close()
+
+
+def test_prune_protected_tiers_never_evicted(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    _seed_row(store, "versioned", version_tag="RHEL 10.3")
+    _seed_row(store, "fixed", status="fixed")
+    _seed_row(store, "applied", use_count=2)
+    _seed_row(store, "young", ingested_at=_recent_iso(1))
+    for i in range(20):
+        _seed_row(store, f"plain{i}")
+    report = store.prune(10, protect_days=30)  # 24 records, cap 10
+    assert report["evicted"] == 14
+    remaining = _source_ids(store)
+    assert {"versioned", "fixed", "applied", "young"} <= remaining
+    assert store.count() == 10
+    store.close()
+
+
+def test_prune_when_everything_is_protected(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    _seed_row(store, "a", version_tag="RHEL 10.3")
+    _seed_row(store, "b", status="fixed")
+    report = store.prune(1)  # 2 records, cap 1, but no evictable candidate
+    assert report["evicted"] == 0
+    assert "protected" in report.get("note", "")
+    assert store.count() == 2
+    store.close()
+
+
+def test_prune_dry_run_changes_nothing(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    for i in range(10):
+        _seed_row(store, f"m{i}")
+    report = store.prune(5, protect_days=0, dry_run=True)
+    assert report["evicted"] == 5
+    assert report["dry_run"] is True
+    assert store.count() == 10
+    report = store.prune(5, protect_days=0)
+    assert store.count() == 5
+    store.close()
+
+
+def test_prune_cap_zero_is_disabled(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    for i in range(3):
+        _seed_row(store, f"m{i}")
+    report = store.prune(0)
+    assert report["evicted"] == 0
+    assert report["total_after"] == 3
+    assert store.count() == 3
+    store.close()
+
+
+def test_record_matches_feedback(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    _seed_row(store, "m1")
+    row_id = store.get_by_source_id("test", "m1")["id"]
+    store.record_matches([row_id, 9999, None, "x"])  # garbage skipped
+    row = store.get(row_id)
+    assert row["match_count"] == 1
+    assert row["last_matched_at"]
+    store.record_matches([row_id])
+    assert store.get(row_id)["match_count"] == 2
+    store.record_matches([])  # no-op, no error
+    assert store.get(row_id)["match_count"] == 2
+    store.close()
+
+
+def test_record_usage_counts_applied_only(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    for sid in ("a", "b", "c"):
+        _seed_row(store, sid)
+    ids = {sid: store.get_by_source_id("test", sid)["id"]
+           for sid in ("a", "b", "c")}
+    touched = store.record_usage([
+        {"id": ids["a"], "used": "applied", "why": "the reset race"},
+        {"id": ids["b"], "used": "considered", "why": "seen, not needed"},
+        {"id": ids["c"], "used": "rejected", "why": "wrong target"},
+        {"id": 9999, "used": "applied", "why": "ghost record"},
+        {"used": "applied"},
+        "garbage",
+    ])
+    assert touched == 1
+    assert store.get(ids["a"])["use_count"] == 1
+    assert store.get(ids["a"])["last_used_at"]
+    assert store.get(ids["b"])["use_count"] == 0
+    assert store.get(ids["c"])["use_count"] == 0
+    store.record_usage([{"id": ids["a"], "used": "applied"}])
+    assert store.get(ids["a"])["use_count"] == 2
+    store.close()
+
+
+def test_learn_prune_short_circuit(tmp_path, monkeypatch, capsys):
+    from dmesg_agent.plugins import learn as learn_mod
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    for i in range(12):
+        _seed_row(store, f"m{i}")
+    store.close()
+    monkeypatch.setattr(learn_mod, "load_known_issue_config",
+                        lambda: {"max_records": 5, "prune_protect_days": 0})
+    assert learn(["--db", str(db), "--prune-dry"]) == 0
+    assert "would evict 7" in capsys.readouterr().err
+    assert KnownIssueStore(db).count() == 12
+    assert learn(["--db", str(db), "--prune"]) == 0
+    err = capsys.readouterr().err
+    assert "evicted 7" in err and "never evicted" in err
+    assert KnownIssueStore(db).count() == 5
+
+
+def test_learn_prune_reports_disabled_cap(tmp_path, monkeypatch, capsys):
+    from dmesg_agent.plugins import learn as learn_mod
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    for i in range(3):
+        _seed_row(store, f"m{i}")
+    store.close()
+    monkeypatch.setattr(learn_mod, "load_known_issue_config",
+                        lambda: {"max_records": 0, "prune_protect_days": 30})
+    assert learn(["--db", str(db), "--prune"]) == 0
+    assert "cap disabled" in capsys.readouterr().err
+    assert KnownIssueStore(db).count() == 3
+
+
+def test_learn_prune_without_store_does_not_create_it(tmp_path, capsys):
+    missing = tmp_path / "missing.db"
+    assert learn(["--db", str(missing), "--prune"]) == 0
+    assert "no known-issue store" in capsys.readouterr().err
+    assert not missing.exists()
+
+
+def test_learn_auto_prunes_after_ingest(tmp_path, monkeypatch, capsys):
+    from dmesg_agent.plugins import learn as learn_mod
+    src = tmp_path / "m.mbox"
+    src.write_text(_MBOX)  # ingests 2 fresh records
+    db = tmp_path / "ki.db"
+    store = KnownIssueStore(db)
+    for i in range(5):
+        _seed_row(store, f"old{i}")  # 5 stale records, 2020 ingest
+    store.close()
+    monkeypatch.setattr(learn_mod, "load_known_issue_config",
+                        lambda: {"max_records": 1, "prune_protect_days": 0})
+    code = learn(["--mbox", str(src), "--db", str(db)])
+    assert code == 0
+    err = capsys.readouterr().err
+    assert "prune:" in err
+    remaining = _source_ids(KnownIssueStore(db))
+    # the stale rows are always the least valuable and oldest → always gone;
+    # the fresh ones may survive a same-second grace edge, so bound, not pin
+    assert not (remaining & {f"old{i}" for i in range(5)})
+    assert len(remaining) <= 2
