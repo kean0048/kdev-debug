@@ -21,7 +21,7 @@ import os
 import re
 import sqlite3
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -29,6 +29,7 @@ from .config import DEFAULT_MATCH_WEIGHTS
 from .knowledge import evidence_fingerprint, signature_hits
 from .paths import data_dir
 from .playbooks import SIGNATURE_TO_SUBSYSTEM, subsystems_from_text
+from .templates import template_similarity, templates_from_lines
 
 MAX_TOKENS = 40
 TITLE_LEN = 140
@@ -125,6 +126,7 @@ class Classification:
     core: dict
     tokens: list[str]
     has_log: bool
+    templates: list[str] = field(default_factory=list)
 
 
 def _looks_like_log_line(line: str) -> bool:
@@ -162,6 +164,12 @@ def classify_text(title: str, body: str = "") -> Classification:
         core_subs = [s for s in (core.get("subsystem") or []) if s != "misc"]
         subs = core_subs or sorted(subsystems_from_text(full))
     has_log = any(_looks_like_log_line(line) for line in (full or "").splitlines()[:200])
+    # The message template is the stable signature across machines: a quoted
+    # log line in a community report and the live dmesg line normalize to the
+    # same template even though their titles and prose do not.
+    log_lines = [line for line in (full or "").splitlines()
+                 if _looks_like_log_line(line)][:400]
+    templates = templates_from_lines(log_lines, cap=8)
     primary_sub = subs[0] if subs else "unclassified"
     primary_fc = fault_classes[0] if fault_classes else "unclassified"
     # A patch subject naming a concrete subsystem (nvmet, ata, ext4, …) is a
@@ -188,6 +196,7 @@ def classify_text(title: str, body: str = "") -> Classification:
         core=core,
         tokens=fp.tokens[:MAX_TOKENS],
         has_log=has_log,
+        templates=templates,
     )
 
 
@@ -203,6 +212,7 @@ CREATE TABLE IF NOT EXISTS known_issues (
   fingerprint TEXT NOT NULL DEFAULT '',
   core_json TEXT NOT NULL DEFAULT '{}',
   tokens_json TEXT NOT NULL DEFAULT '[]',
+  templates_json TEXT NOT NULL DEFAULT '[]',
   title TEXT NOT NULL DEFAULT '',
   symptom TEXT NOT NULL DEFAULT '',
   root_cause TEXT NOT NULL DEFAULT '',
@@ -251,7 +261,8 @@ class KnownIssueStore:
         migrations = {
             "series_key": "TEXT NOT NULL DEFAULT ''",
             "symptom": "TEXT NOT NULL DEFAULT ''",
-            "log_snippets_json": "TEXT NOT NULL DEFAULT '[]'",
+            "tokens_json": "TEXT NOT NULL DEFAULT '[]'",
+            "templates_json": "TEXT NOT NULL DEFAULT '[]'",
             "extracted": "INTEGER NOT NULL DEFAULT 0",
             "extracted_at": "TEXT NOT NULL DEFAULT ''",
             "extraction_model": "TEXT NOT NULL DEFAULT ''",
@@ -382,15 +393,17 @@ class KnownIssueStore:
             return False
         self._conn.execute(
             "INSERT INTO known_issues(source, source_id, series_key, urls_json, "
-            "subsystem, fault_class, fingerprint, core_json, tokens_json, title, "
+            "subsystem, fault_class, fingerprint, core_json, tokens_json, "
+            "templates_json, title, "
             "root_cause, fix_json, confidence, source_date, version_tag, status, "
-            "ingested_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "ingested_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (source, source_id, series_key,
              json.dumps([url] if url else [], ensure_ascii=False),
              classification.subsystem, classification.fault_class,
              classification.fingerprint,
              json.dumps(classification.core, ensure_ascii=False),
              json.dumps(classification.tokens, ensure_ascii=False),
+             json.dumps(classification.templates, ensure_ascii=False),
              title, root_cause, json.dumps(fix, ensure_ascii=False),
              float(confidence), str(source_date or "")[:40],
              str(version_tag or "")[:40], status, _now()))
@@ -462,12 +475,14 @@ class KnownIssueStore:
                subsystems=None, tokens=None, limit: int = 5,
                weights: dict | None = None, has_log: bool = False,
                has_dev: bool = False, has_codes: bool = False,
-               version_filter: str | None = None) -> list[dict]:
+               version_filter: str | None = None,
+               templates=None) -> list[dict]:
         """Recall known issues for one live problem (single-query wrapper)."""
         return self.search_multi(
             [("", dict(fingerprint=fingerprint, fault_classes=fault_classes,
                        subsystems=subsystems, tokens=tokens, has_log=has_log,
-                       has_dev=has_dev, has_codes=has_codes))],
+                       has_dev=has_dev, has_codes=has_codes,
+                       templates=templates))],
             limit=limit, weights=weights, version_filter=version_filter)
 
     def search_multi(self, queries: list[tuple[str, dict]], *, limit: int = 5,
@@ -501,13 +516,15 @@ class KnownIssueStore:
                 {str(x) for x in (q.get("subsystems") or ())
                  if x and x != "unclassified"},
                 {str(t).lower() for t in (q.get("tokens") or ()) if t},
+                [str(t) for t in (q.get("templates") or ()) if t],
                 bool(q.get("has_log")),
                 bool(q.get("has_dev")) or bool(q.get("has_codes")),
             ))
         now_year = datetime.now(timezone.utc).year
         rows = self._conn.execute(
             "SELECT id, source, source_id, subsystem, fault_class, "
-            "fingerprint, tokens_json, title, symptom, root_cause, fix_json, "
+            "fingerprint, tokens_json, templates_json, title, symptom, "
+            "root_cause, fix_json, "
             "confidence, extracted, source_date, version_tag, "
             "status, ingested_at FROM known_issues ORDER BY id DESC").fetchall()
         best: dict[int, dict] = {}
@@ -519,25 +536,32 @@ class KnownIssueStore:
                 continue
             row_token_list = json.loads(row["tokens_json"])
             row_tokens = set(row_token_list)
+            row_templates = json.loads(row["templates_json"] or "[]")
             fix = None  # parsed on the first matching query only
             top = None  # (score, sim, why, tag)
-            for tag, fingerprint, q_classes, q_subs, q_tokens, has_log, \
-                    has_dev_codes in parsed:
+            for tag, fingerprint, q_classes, q_subs, q_tokens, q_templates, \
+                    has_log, has_dev_codes in parsed:
                 inter = len(q_tokens & row_tokens)
                 union = len(q_tokens) + len(row_tokens) - inter
                 sim = inter / union if inter and union else 0.0
                 exact = bool(fingerprint) and row["fingerprint"] == fingerprint
+                tsim, template_hit = template_similarity(q_templates, row_templates)
                 same_class = row["fault_class"] in q_classes
                 same_sub = row["subsystem"] in q_subs
                 # A bare subsystem overlap is too weak, but with some token
-                # overlap it is still a plausible lead.
-                if not (exact or same_class or sim >= 0.20
+                # overlap it is still a plausible lead. An exact message
+                # template is the strongest same-failure signal there is.
+                if not (exact or template_hit or same_class or sim >= 0.20
                         or (same_sub and sim >= 0.15)):
                     continue
                 if fix is None:
                     fix = json.loads(row["fix_json"])
                 score = w["base"]
                 why: list[str] = []
+                if template_hit:
+                    score += w["exact_template"]
+                    why.append("exact message template" if tsim >= 0.999
+                               else f"message template overlap {tsim:.2f}")
                 if exact:
                     score += w["exact_fingerprint"]
                     why.append("exact fingerprint")
@@ -593,6 +617,7 @@ class KnownIssueStore:
             d.pop("tokens_json")
             d.pop("fix_json")
             d["tokens"] = row_token_list
+            d["templates"] = row_templates
             d["fix"] = fix
             d["similarity"] = round(sim, 3)
             d["score"] = round(score, 3)
@@ -753,6 +778,36 @@ class KnownIssueStore:
 
     def count(self) -> int:
         return self._conn.execute("SELECT COUNT(*) FROM known_issues").fetchone()[0]
+
+    def backfill_templates(self, limit: int = 0) -> dict:
+        """Fill templates_json for rows ingested before the template key.
+
+        The stored material is what the store deliberately kept: the verbatim
+        log snippets of an extracted record, else the title (ingest titles for
+        tracker reports are often the log line itself). Rows where neither
+        yields a template (a plain patch subject) stay empty — the patch title
+        is not a kernel message and must not masquerade as one.
+        """
+        sql = ("SELECT id, title, log_snippets_json FROM known_issues "
+               "WHERE templates_json = '[]' ORDER BY id")
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        rows = self._conn.execute(sql).fetchall()
+        filled = 0
+        with self.batch():
+            for row in rows:
+                snippets = json.loads(row["log_snippets_json"] or "[]")
+                tpls = templates_from_lines(snippets, cap=8)
+                if not tpls:
+                    tpls = templates_from_lines([row["title"] or ""], cap=1)
+                if not tpls:
+                    continue
+                self._conn.execute(
+                    "UPDATE known_issues SET templates_json=? WHERE id=?",
+                    (json.dumps(tpls, ensure_ascii=False), row["id"]))
+                filled += 1
+        return {"scanned": len(rows), "filled": filled,
+                "empty": len(rows) - filled}
 
     def stats(self) -> dict:
         """Per-level bucket counts: the taxonomy tree."""

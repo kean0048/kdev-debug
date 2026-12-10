@@ -134,6 +134,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="with --reextract: include low-value rows, not just patch/Fixes")
     p.add_argument("--reextract-delay", type=float, default=1.0, metavar="SEC",
                    help="pause between source re-fetches to rate-limit lore (default 1.0)")
+    p.add_argument("--backfill-templates", action="store_true",
+                   help="fill the message-template key on records ingested before "
+                        "it existed (from stored log snippets, else the title); "
+                        "offline, no LLM, run once after upgrading")
     p.add_argument("--provider", choices=provider_choices(),
                    help="LLM provider preset for extraction")
     p.add_argument("--base-url", help="LLM base URL for extraction")
@@ -637,6 +641,13 @@ def learn(argv: list[str]) -> int:
         client = Client(cfg)
         print(f"extraction via {cfg.base_url} ({cfg.model or 'auto-discover'})",
               file=sys.stderr)
+    if args.backfill_templates:
+        # full offline scan: the store is small and this runs once per upgrade
+        report = store.backfill_templates()
+        print(f"backfill-templates: scanned {report['scanned']}, "
+              f"filled {report['filled']}, no template {report['empty']}",
+              file=sys.stderr)
+        return 0
     if args.reextract:
         return _reextract_backfill(store, client, args, state)
     try:

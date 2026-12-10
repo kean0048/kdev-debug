@@ -183,6 +183,7 @@ def known_issues(ctx) -> None:
                     fingerprint=cls.fingerprint,
                     fault_classes=cls.fault_classes,
                     subsystems=cls.subsystems, tokens=cls.tokens,
+                    templates=cls.templates,
                     has_log=cls.has_log,
                     has_dev=bool(core.get("dev")),
                     has_codes=bool(core.get("codes")))))
@@ -212,7 +213,9 @@ def known_issues(ctx) -> None:
     if not matches:
         ctx.log("[4/5]", f"known issues: 0 matches (store: {total} issues)")
         return
-    ctx.known_issues_text = render_known_issues(matches)
+    ctx.known_issues_text = render_known_issues(
+        matches, running_kernel=getattr(getattr(ctx, "bundle", None),
+                                        "kernel_version", "") or "")
     ids = ", ".join(f"#{m['id']}" for m in matches)
     ctx.log("[4/5]", f"known issues: {len(matches)} match(es) ({ids})")
 

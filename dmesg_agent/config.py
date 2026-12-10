@@ -35,6 +35,7 @@ FILE_KEYS = (
 # config file may override any subset under "known_issues".
 _DEFAULT_MATCH_WEIGHTS = {
     "base": 5.0,
+    "exact_template": 4.0,
     "exact_fingerprint": 1.0,
     "same_fault_class": 0.8,
     "same_subsystem": 0.6,

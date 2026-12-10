@@ -186,8 +186,17 @@ def render_history(history: dict | None, max_chars: int = 2_000) -> str:
     return text
 
 
-def render_known_issues(matches: list[dict], max_chars: int = 4_000) -> str:
-    """Render known-issue matches as external context (token-bounded)."""
+def render_known_issues(matches: list[dict], max_chars: int = 4_000,
+                        running_kernel: str = "") -> str:
+    """Render known-issue matches as external context (token-bounded).
+
+    When a record carries an `upgrade_to` release and the running kernel is at
+    or after it, the fix is already in this kernel: that is a *negative* signal
+    (the record is unlikely to be the cause) and is labelled as such instead of
+    being left as a tempting lead.
+    """
+    from .srcmap import kernel_includes_tag
+
     parts: list[str] = []
     for m in matches:
         title = " ".join(str(m.get("title", "")).split())[:140]
@@ -207,6 +216,18 @@ def render_known_issues(matches: list[dict], max_chars: int = 4_000) -> str:
                 if fix.get(k)]
         if bits:
             parts.append("  Known fix: " + "; ".join(bits))
+        upgrade_to = str(fix.get("upgrade_to") or "").strip()
+        if running_kernel and upgrade_to:
+            inc = kernel_includes_tag(running_kernel, upgrade_to)
+            if inc is True:
+                parts.append(
+                    f"  ALREADY FIXED in the running kernel {running_kernel} "
+                    f"(fix lands in {upgrade_to}): this record is unlikely to be "
+                    f"the cause — do not attribute the finding to it.")
+            elif inc is False:
+                parts.append(
+                    f"  NOT yet in the running kernel {running_kernel} "
+                    f"(fixed in {upgrade_to}): a candidate for upgrade/backport.")
         urls = m.get("urls") or []
         if urls:
             parts.append(f"  Ref: {urls[0]}")
