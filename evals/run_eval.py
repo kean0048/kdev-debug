@@ -228,7 +228,7 @@ _SIG_TO = [
     (r"nfs: server .* not responding", "network", "NFS server not responding; client I/O stalled", ["nfs", "server"]),
     (r"circular locking|deadlock", "locking", "possible lock deadlock (circular dependency)", ["deadlock", "locking"]),
     (r"edac mc\d+: \d+ ce ", "hardware", "repeated corrected ECC (EDAC CE) errors from one DIMM", ["edac", "corrected", "ecc"], "medium"),
-    (r"page allocation failure", "memory", "kernel page allocation failure (memory fragmentation)", ["allocation", "memory"]),
+    (r"page allocation failure", "memory", "kernel page allocation failure (memory fragmentation)", ["allocation", "memory"], "medium"),
     (r"avc:\s*denied|apparmor.*denied", "security", "SELinux AppArmor denial blocked a service", ["denied", "avc", "selinux"]),
     (r"ext4-fs error|remounting filesystem read-only|aborted journal", "storage", "EXT4 aborted journal, filesystem remounted read-only", ["ext4", "journal"]),
     (r"ata[0-9]+.*failed command|ata[0-9]+.*exception emask|hard resetting link", "storage", "ATA disk I/O error with link reset", ["ata", "sda"]),

@@ -1,9 +1,9 @@
 {
   "id": "page-alloc-failure",
-  "description": "Kernel page allocation failure from memory fragmentation under pressure",
+  "description": "One-off order-5 GFP_KERNEL warn_alloc page-allocation failure in idle (swapper/0) context at t=300s, with no demonstrated impact (no OOM kill, no panic, system stays up). Per the severity policy rule 3 ('low = a single non-repeating warning with no demonstrated impact') low is correct; medium is also defensible as a genuine allocation-failure event (rule 6). The fixture accepts the defensible low-medium band rather than pinning one level (edac-ue precedent); a REPEATED failure or one accompanied by an OOM kill / panic / fragmentation crisis escalates to high/critical.",
   "expect": {
     "subsystem": ["memory"],
-    "severity": ["medium", "high"],
+    "severity": ["low", "medium"],
     "any_keywords": ["allocation", "memory", "order", "fragmentation"]
   },
   "must_not_dismiss": []
