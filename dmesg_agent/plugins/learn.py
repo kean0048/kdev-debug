@@ -50,6 +50,7 @@ from ..knownissues import series_key as series_key_for
 from ..llm import Client
 from ..providers import provider_choices
 from ..redhat_docs import RHEL_VERSIONS, RedHatDocsError, load_rhel_docs
+from ..source_fetch import fetch_source
 from ..trackers import fetch_bugzilla, fetch_gitlab, fetch_launchpad
 from . import register
 
@@ -334,6 +335,14 @@ def build_parser() -> argparse.ArgumentParser:
                    help="LLM-extract symptom/root_cause/fix/log_snippets for new records")
     p.add_argument("--max-extract", type=int, default=25, metavar="N",
                    help="max LLM extractions per run (0 = all; default 25)")
+    p.add_argument("--reextract", action="store_true",
+                   help="backfill: re-fetch the source of never-extracted records "
+                        "and LLM-extract them (resumable). High-value patch/Fixes "
+                        "rows by default; --reextract-all widens to every unextracted row")
+    p.add_argument("--reextract-all", action="store_true",
+                   help="with --reextract: include low-value rows, not just patch/Fixes")
+    p.add_argument("--reextract-delay", type=float, default=1.0, metavar="SEC",
+                   help="pause between source re-fetches to rate-limit lore (default 1.0)")
     p.add_argument("--provider", choices=provider_choices(),
                    help="LLM provider preset for extraction")
     p.add_argument("--base-url", help="LLM base URL for extraction")
@@ -551,6 +560,95 @@ def _offer_extraction(heap: list, limit: int, entry: tuple) -> None:
         heapq.heapreplace(heap, entry)
 
 
+def _reextract_value_tier(title: str) -> int:
+    """Title-only value rank for backfill ordering (the body is not fetched
+    yet): a Fixes:/commit pointer first, then a patch series, then the rest.
+    Mirrors the base tiers of `_extract_score` so a --max-extract cap keeps the
+    most distillable rows first."""
+    t = (title or "").lower()
+    if "fixes:" in t:
+        return 0
+    if "[patch" in t:
+        return 1
+    return 2
+
+
+def _reextract_backfill(store: KnownIssueStore, client: Client, args,
+                        state: dict) -> int:
+    """Re-fetch the source of never-extracted records and LLM-distill them.
+
+    The store keeps compact index data, not source bodies, so a row ingested
+    without --extract can only be distilled by re-fetching its source (a lore
+    thread by message-id, a tracker bug by id). By default the high-value
+    subset (patch series / Fixes: pointers) is backfilled; --reextract-all
+    widens to every unextracted row. Resumable: set_extraction flips
+    extracted=1, so a rerun skips finished rows and retries only the rest. One
+    lore thread download is cached per run to serve every message-id it carries.
+    """
+    rows = store.list(limit=1 << 30)
+    unextracted = [r for r in rows if r.get("extracted") == 0]
+    candidates = (unextracted if args.reextract_all else
+                  [r for r in unextracted
+                   if _reextract_value_tier(r.get("title", "")) < 2])
+    candidates.sort(key=lambda r: (_reextract_value_tier(r.get("title", "")),
+                                   r.get("id", 0)))
+    total = len(candidates)
+    cap = args.max_extract or 0
+    scope = "all unextracted" if args.reextract_all else "high-value (patch/Fixes)"
+    print(f"reextract: {total} never-extracted {scope} candidate(s) "
+          f"of {len(unextracted)} unextracted"
+          f"{f', cap {cap}' if cap else ''}", file=sys.stderr, flush=True)
+    if not total:
+        print("reextract: nothing to do — every record is already extracted",
+              file=sys.stderr)
+        return 0
+    fetched = distilled = refetch_failed = fetch_consec = 0
+    cache: dict = {}
+    for i, row in enumerate(candidates, 1):
+        if cap and state["attempts"] >= cap:
+            print(f"reextract: --max-extract {cap} reached; "
+                  f"{total - i + 1} candidate(s) remain for the next run",
+                  file=sys.stderr, flush=True)
+            break
+        if state["disabled"]:
+            print("reextract: extraction disabled after consecutive failures — "
+                  "stop and check the endpoint, then rerun to resume",
+                  file=sys.stderr, flush=True)
+            break
+        got = fetch_source(row, cache)
+        if got is None:
+            refetch_failed += 1
+            fetch_consec += 1
+            if args.verbose:
+                print(f"  [{i}/{total}] refetch failed (source gone?): "
+                      f"{(row.get('title') or '')[:60]}", file=sys.stderr,
+                      flush=True)
+            if fetch_consec >= 10:
+                # a dead/slow source must not make this spin through every
+                # candidate on a 30s timeout each — stop and let a rerun resume
+                print(f"reextract: {fetch_consec} consecutive source re-fetches "
+                      f"failed — source unreachable? stopping; rerun later "
+                      f"(resumable) once it is back", file=sys.stderr, flush=True)
+                break
+            time.sleep(args.reextract_delay)
+            continue
+        fetched += 1
+        fetch_consec = 0
+        title, body = got
+        before = state["extracted"]
+        _extract_row(store, row, title, body, client, args, state)
+        if state["extracted"] > before:
+            distilled += 1
+        time.sleep(args.reextract_delay)
+    allrows = store.list(limit=1 << 30)
+    with_rc = sum(1 for r in allrows if (r.get("root_cause") or "").strip())
+    print(f"reextract: done — {distilled}/{fetched} fetched record(s) distilled, "
+          f"{refetch_failed} refetch failure(s); root_cause coverage now "
+          f"{with_rc}/{len(allrows)} ({with_rc * 100 // max(1, len(allrows))}%). "
+          f"Rerun (resumable) to backfill more.", file=sys.stderr, flush=True)
+    return 0
+
+
 def _apply_distilled(store: KnownIssueStore, issue: dict) -> None:
     """Cache an already-distilled doc record (title + summary + anchor URL).
 
@@ -742,12 +840,14 @@ def learn(argv: list[str]) -> int:
 
     def tracker_progress(message: str) -> None:
         print(f"  {message}", file=sys.stderr, flush=True)
-    if args.extract:
+    if args.extract or args.reextract:
         cfg = load_config(provider=args.provider, base_url=args.base_url,
                           model=args.model, api_key=args.api_key)
         client = Client(cfg)
         print(f"extraction via {cfg.base_url} ({cfg.model or 'auto-discover'})",
               file=sys.stderr)
+    if args.reextract:
+        return _reextract_backfill(store, client, args, state)
     try:
         while True:
             total = {"new": 0, "dedup": 0, "filtered": 0}

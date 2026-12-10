@@ -200,6 +200,95 @@ def test_distill_is_learn_with_extract(monkeypatch):
     assert calls[-1] == ["--extract", "--max-extract", "2"]
 
 
+def _seed_reextract_store(db):
+    """Two high-value (patch / Fixes:) rows + one low-value chatter row, all
+    unextracted. Distinct bodies keep the structural fingerprints apart so
+    upsert does not merge them into one row. The store is closed so the command
+    reopens it."""
+    store = KnownIssueStore(db)
+    rows = [("p1@x", "[PATCH] nvme: fix timeout on reset",
+             "[1.0] nvme nvme0: I/O 12 QID 1 timeout, reset controller"),
+            ("p2@x", "ext4: journal error Fixes: abc123def",
+             "[2.0] EXT4-fs error (device sda1): ext4_journal_check_start:88"),
+            ("c1@x", "Attempt to replace NAS with a Raspberry Pi 5",
+             "some off-list discussion about hardware prices and enclosures")]
+    for sid, title, body in rows:
+        c = classify_text(title, body)
+        store.upsert(**_mk(c, title=title, source_id=sid))
+    store.close()
+
+
+def _mock_reextract(monkeypatch, fetched):
+    from dmesg_agent.plugins import learn as learn_mod
+    monkeypatch.setattr(
+        learn_mod, "fetch_source",
+        lambda row, cache=None: (fetched.append(row["source_id"])
+                                 or (row["title"], "body with a fix")))
+    monkeypatch.setattr(
+        learn_mod, "extract_issue",
+        lambda client, title, body: {"symptom": "s", "root_cause": "rc",
+                                     "fix": {}, "log_snippets": [],
+                                     "confidence": 0.9})
+
+
+def test_reextract_backfills_high_value_only(tmp_path, monkeypatch):
+    db = tmp_path / "ki.db"
+    _seed_reextract_store(db)
+    fetched: list = []
+    _mock_reextract(monkeypatch, fetched)
+    code = learn(["--reextract", "--db", str(db), "--max-extract", "0",
+                  "--reextract-delay", "0", "--base-url", "http://127.0.0.1:1"])
+    assert code == 0
+    assert sorted(fetched) == ["p1@x", "p2@x"]  # low-value c1@x skipped
+    store = KnownIssueStore(db)
+    rows = {r["source_id"]: r for r in store.list(limit=100)}
+    assert rows["p1@x"]["extracted"] == 1 and rows["p1@x"]["root_cause"] == "rc"
+    assert rows["p2@x"]["extracted"] == 1
+    assert rows["c1@x"]["extracted"] == 0
+    store.close()
+
+
+def test_reextract_all_includes_low_value(tmp_path, monkeypatch):
+    db = tmp_path / "ki.db"
+    _seed_reextract_store(db)
+    fetched: list = []
+    _mock_reextract(monkeypatch, fetched)
+    code = learn(["--reextract", "--reextract-all", "--db", str(db),
+                  "--max-extract", "0", "--reextract-delay", "0",
+                  "--base-url", "http://127.0.0.1:1"])
+    assert code == 0
+    assert sorted(fetched) == ["c1@x", "p1@x", "p2@x"]
+
+
+def test_reextract_is_resumable(tmp_path, monkeypatch):
+    db = tmp_path / "ki.db"
+    _seed_reextract_store(db)
+    fetched: list = []
+    _mock_reextract(monkeypatch, fetched)
+    argv = ["--reextract", "--db", str(db), "--max-extract", "0",
+            "--reextract-delay", "0", "--base-url", "http://127.0.0.1:1"]
+    assert learn(argv) == 0
+    assert sorted(fetched) == ["p1@x", "p2@x"]
+    fetched.clear()
+    assert learn(argv) == 0  # both high-value rows now extracted=1
+    assert fetched == []     # nothing left to re-fetch
+
+
+def test_reextract_respects_max_extract(tmp_path, monkeypatch):
+    db = tmp_path / "ki.db"
+    _seed_reextract_store(db)
+    fetched: list = []
+    _mock_reextract(monkeypatch, fetched)
+    code = learn(["--reextract", "--db", str(db), "--max-extract", "1",
+                  "--reextract-delay", "0", "--base-url", "http://127.0.0.1:1"])
+    assert code == 0
+    assert len(fetched) == 1
+    store = KnownIssueStore(db)
+    done = [r["source_id"] for r in store.list(limit=100) if r["extracted"] == 1]
+    assert done == ["p2@x"]  # the Fixes: row (tier 0) wins the capped slot
+    store.close()
+
+
 def test_classify_ata_is_storage_not_network():
     # "SATA link failure" must not be misread as a network link
     c = classify_text("ata6 SATA link failure disables device",
