@@ -359,6 +359,7 @@ def _kb_context(store, lines: list[str], spans: list[tuple[int, int, str]]
         queries.append((tag, dict(
             fingerprint=cls.fingerprint, fault_classes=cls.fault_classes,
             subsystems=cls.subsystems, tokens=cls.tokens,
+            templates=cls.templates,
             has_log=cls.has_log, has_dev=bool(core.get("dev")),
             has_codes=bool(core.get("codes")))))
     if not queries:
