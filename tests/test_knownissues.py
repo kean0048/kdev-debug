@@ -11,13 +11,8 @@ from dmesg_agent.knownissues import (
     is_noise_issue,
     series_key,
 )
-from dmesg_agent.plugins.learn import (
-    _lore_request,
-    build_parser,
-    fetch_lore_search,
-    iter_mbox,
-    learn,
-)
+from dmesg_agent.lore import _lore_request, fetch_lore_search, iter_mbox
+from dmesg_agent.plugins.learn import build_parser, learn
 
 
 def test_classify_oom():
@@ -365,9 +360,9 @@ class _FakeResp:
 
 
 def test_fetch_lore_search_mocked(monkeypatch, tmp_path):
-    from dmesg_agent.plugins import learn as learn_mod
+    from dmesg_agent import lore as lore_mod
     body = gzip.compress(_MBOX.encode())
-    monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
+    monkeypatch.setattr(lore_mod.urllib.request, "urlopen",
                         lambda req, timeout=None: _FakeResp(body))
     calls = []
     path, truncated = fetch_lore_search("nvme timeout", max_mb=1,
@@ -383,9 +378,9 @@ def test_fetch_lore_search_mocked(monkeypatch, tmp_path):
 
 
 def test_fetch_lore_search_size_cap(monkeypatch):
-    from dmesg_agent.plugins import learn as learn_mod
+    from dmesg_agent import lore as lore_mod
     body = b"x" * (2 * 1024 * 1024)
-    monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
+    monkeypatch.setattr(lore_mod.urllib.request, "urlopen",
                         lambda req, timeout=None: _FakeResp(body))
     with pytest.raises(ValueError, match="exceeds"):
         fetch_lore_search("broad query", max_mb=1)
@@ -394,9 +389,9 @@ def test_fetch_lore_search_size_cap(monkeypatch):
 def test_fetch_lore_search_keep_partial(monkeypatch):
     # keep_partial: stop at the cap but keep the newest-first prefix —
     # no probe byte is thrown away.
-    from dmesg_agent.plugins import learn as learn_mod
+    from dmesg_agent import lore as lore_mod
     body = _MBOX.encode() * 20_000  # far above the 1 MB cap
-    monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
+    monkeypatch.setattr(lore_mod.urllib.request, "urlopen",
                         lambda req, timeout=None: _FakeResp(body))
     path, truncated = fetch_lore_search("broad", max_mb=1, keep_partial=True)
     try:
@@ -411,9 +406,9 @@ def test_fetch_lore_search_keep_partial_gzip(monkeypatch):
     # lore streams GZIPPED mboxes: inflating while downloading is what makes
     # a byte-truncated prefix parseable at all (a raw gzip cut mid-stream
     # raised EOFError in iter_mbox before this fix).
-    from dmesg_agent.plugins import learn as learn_mod
+    from dmesg_agent import lore as lore_mod
     body = gzip.compress(_MBOX.encode() * 20_000)
-    monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
+    monkeypatch.setattr(lore_mod.urllib.request, "urlopen",
                         lambda req, timeout=None: _FakeResp(body))
     path, truncated = fetch_lore_search("broad", max_mb=1, keep_partial=True)
     try:
@@ -505,9 +500,9 @@ def test_primary_ignores_noise_class_when_title_is_specific():
 
 
 def test_fetch_lore_search_rejects_html_early(monkeypatch, tmp_path):
-    from dmesg_agent.plugins import learn as learn_mod
+    from dmesg_agent import lore as lore_mod
     body = b"<!doctype html><html><body>search page</body></html>" + b"x" * 100
-    monkeypatch.setattr(learn_mod.urllib.request, "urlopen",
+    monkeypatch.setattr(lore_mod.urllib.request, "urlopen",
                         lambda req, timeout=None: _FakeResp(body))
     with pytest.raises(ValueError, match="HTML"):
         fetch_lore_search("x", max_mb=1)
