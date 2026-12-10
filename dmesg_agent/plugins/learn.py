@@ -39,8 +39,13 @@ from ..ingest_catalog import (
     resolve_ids,
     selected_entries,
 )
-from ..knownissues import (Classification, KnownIssueStore, classify_text,
-                           default_store_path, is_noise_issue)
+from ..knownissues import (
+    Classification,
+    KnownIssueStore,
+    classify_text,
+    default_store_path,
+    is_noise_issue,
+)
 from ..knownissues import series_key as series_key_for
 from ..llm import Client
 from ..providers import provider_choices
