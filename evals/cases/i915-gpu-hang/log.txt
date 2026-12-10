@@ -1,0 +1,5 @@
+[  880.123456] i915 0000:00:02.0: GPU HANG: ecode 9:2:766547f6, in Xorg [1234], more info at: 0
+[  880.123500] i915 0000:00:02.0: Resetting rings: render
+[  880.456789] [drm] GT0: Resetting render
+[  881.000123] i915 0000:00:02.0: GPU hang detected, rings reset
+[  881.234567] i915 0000:00:02.0: Reset finish, rings resumed

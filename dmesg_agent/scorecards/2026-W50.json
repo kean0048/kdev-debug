@@ -1,0 +1,237 @@
+{
+  "week": "2026-W50",
+  "date": "2026-12-10",
+  "version": "0.7.0",
+  "git_head": "60c4931",
+  "rubric_version": 1,
+  "scoring_start": "2026-W48",
+  "weights": {
+    "architecture": 0.35,
+    "accuracy": 0.45,
+    "improvement": 0.2
+  },
+  "metrics": {
+    "version": "0.7.0",
+    "week": "2026-W50",
+    "date": "2026-12-10",
+    "git_head": "60c4931",
+    "modules": 69,
+    "module_loc": 11982,
+    "largest_module": "dmesg_agent/plugins/learn.py",
+    "largest_module_lines": 1049,
+    "docstring_fraction": 0.99,
+    "annotations_fraction": 0.96,
+    "test_files": 46,
+    "test_functions": 530,
+    "runtime_deps": 1,
+    "has_readme": true,
+    "has_invariants": true,
+    "has_ci": true,
+    "eval_cases": 30,
+    "eval_categories": [
+      "disk-space",
+      "firmware",
+      "gpu",
+      "hardware",
+      "locking",
+      "memory",
+      "network",
+      "security",
+      "service",
+      "storage",
+      "thermal",
+      "usb"
+    ],
+    "expected_bugs": 30
+  },
+  "sections": {
+    "architecture": {
+      "score": 10.0,
+      "max": 10.0,
+      "items": [
+        {
+          "item": "modularity (module count)",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "69 modules, 11982 lines"
+        },
+        {
+          "item": "largest module stays reviewable",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "dmesg_agent/plugins/learn.py = 1049 lines (cap 1200)"
+        },
+        {
+          "item": "test-file density",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "46 test files / 69 modules"
+        },
+        {
+          "item": "test functions",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "530 test functions (full credit at 60)"
+        },
+        {
+          "item": "docs",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "README=True, invariant docs (CLAUDE.md Architecture)=True"
+        },
+        {
+          "item": "module docstrings",
+          "points": 0.5,
+          "max": 0.5,
+          "evidence": "99% of modules documented"
+        },
+        {
+          "item": "CI runs tests",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "CI-with-pytest=True"
+        },
+        {
+          "item": "dependency hygiene",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "1 runtime dependencies"
+        },
+        {
+          "item": "future annotations",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "96% of modules"
+        }
+      ]
+    },
+    "accuracy": {
+      "score": 9.59,
+      "max": 10.0,
+      "items": [
+        {
+          "item": "eval category coverage",
+          "points": 3.0,
+          "max": 3.0,
+          "evidence": "12 categories: disk-space, firmware, gpu, hardware, locking, memory, network, security, service, storage, thermal, usb"
+        },
+        {
+          "item": "eval case count",
+          "points": 2.0,
+          "max": 2.0,
+          "evidence": "30 known-answer cases (full credit at 10)"
+        },
+        {
+          "item": "harness integrity",
+          "points": 1.0,
+          "max": 1.0,
+          "evidence": "offline harness produced parseable metrics"
+        },
+        {
+          "item": "live-model accuracy",
+          "points": 3.59,
+          "max": 4.0,
+          "evidence": "detect_all 19/26 over 3 runs / worst-run evidence 0.962 / dismissal 1.0"
+        }
+      ]
+    },
+    "improvement": {
+      "score": 10.0,
+      "max": 10.0,
+      "items": [
+        {
+          "item": "commits since baseline",
+          "points": 3.0,
+          "max": 3.0,
+          "evidence": "20 commit(s) since f9c28ec (previous scorecard 2026-W49)"
+        },
+        {
+          "item": "code growth",
+          "points": 2.0,
+          "max": 2.0,
+          "evidence": "12281 insertions across 78 file(s)"
+        },
+        {
+          "item": "test growth",
+          "points": 2.0,
+          "max": 2.0,
+          "evidence": "+101 test functions"
+        },
+        {
+          "item": "eval-case growth",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "+4 eval cases"
+        },
+        {
+          "item": "tests pass",
+          "points": 1.5,
+          "max": 1.5,
+          "evidence": "pytest passed"
+        }
+      ]
+    }
+  },
+  "overall": 9.8,
+  "grade": "A",
+  "eval": {
+    "mode": "live",
+    "ran": true,
+    "metrics": {
+      "cases": 26.0,
+      "detected": 19.0,
+      "partial": 7.0,
+      "missed": 0.0,
+      "detected_rate": 0.731,
+      "partial_rate": 0.269,
+      "missed_rate": 0.0,
+      "detect_rate": 1.0,
+      "evidence_rate": 0.962,
+      "dismissal_rate": 1.0,
+      "dismissed_as_benign": 0.0,
+      "kb_cases_with_matches": 0.0,
+      "kb_usage_entries": 0.0,
+      "kb_usage_applied": 0.0,
+      "memory_cases_with_matches": 0.0,
+      "memory_entries": 0.0,
+      "llm_error_cases": 0.0,
+      "no_findings_cases": 0.0,
+      "false_positive_rate": 0.0,
+      "noise_rate": 1.04
+    },
+    "cases": null
+  },
+  "improvement_basis": {
+    "base": "f9c28ec (previous scorecard 2026-W49)",
+    "commits_count": 20,
+    "commits": [
+      "60c4931 fix(known-issues): audit usage claims; sanitize stored text; bound gzip",
+      "56204dc fix: an endpoint-failure eval run writes no result file; bundle host identity",
+      "34bd087 fix: no unfinished resume reads as clean; consistent suppression; untrusted bundle",
+      "7edd4a6 refactor: drop the Jira connector",
+      "6ff74f9 docs: document --bundle, the cycle/matrix tables, attribution and jira fetch",
+      "432f176 feat(diagnose): issue-level root-causing (bundle, cycle pairing, cross-version matrix, Jira feed)",
+      "1587640 docs: sync README, CLAUDE.md and CHANGELOG with the three fixes",
+      "06eb9cc fix(triage): recalibrate the prefilter against real machine logs",
+      "55de86b fix(trust): no default endpoint, opt-in egress and promotion, SSH/archive hygiene",
+      "a0bb6d5 fix(verify,cli): an unverified conclusion is never a conclusion",
+      "302ab75 feat(llm,eval): survive shared-API rate limits",
+      "6a03473 fix(eval): endpoint failures are never scored as model quality",
+      "b8463a1 feat(cases): automatic promotion from repeated, fully-verified occurrences",
+      "9d7946d release: v0.7.0 — 26/26 detection in 3/3 live repeats, zero hallucinations, zero unstable cases",
+      "7569c71 fix(prompts): fallback stays medium; an OOM kill is a lost process",
+      "faafb5d fix(prompts): a crash is medium at minimum; low belongs to corrected events",
+      "2da770a fix(llm): friendly message for refused connections in the chat path",
+      "dd08e3c test(eval): edac-ue accepts the high–critical band for uncontained UE",
+      "e862d3c fix(prompts): containment boundary for critical; one-off events are findings",
+      "fb17294 fix(prompts): route ECC errors to the hardware taxonomy"
+    ],
+    "files_changed": 78,
+    "insertions": 12281,
+    "test_delta": 101,
+    "eval_case_delta": 4,
+    "tests_pass": true
+  },
+  "note": "Live eval: 26 cases x3 repeats, temp 0, no-thinking, Strata qwen4-35b-a3b-ultra (local endpoint): detect_rate 1.0 (19 DETECTED + 7 PARTIAL, 0 MISSED), evidence 0.962, dismissal 1.0, severity agreement 1.0, zero unstable cases. 4 new cases (ext4-journal-abort/ata-io-error/i915-gpu-hang/syn-flood) added after the run: offline 30/30 DETECTED + live smoke 4/4.",
+  "recorded_at": "2026-12-10T01:10:42Z"
+}

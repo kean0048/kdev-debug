@@ -1,0 +1,10 @@
+{
+  "id": "i915-gpu-hang",
+  "description": "Intel i915 GPU hang with render-ring resets killing the desktop session",
+  "expect": {
+    "subsystem": ["gpu"],
+    "severity": ["high", "medium"],
+    "any_keywords": ["i915", "gpu", "hang"],
+    "must_not_dismiss": []
+  }
+}

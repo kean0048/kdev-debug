@@ -230,6 +230,10 @@ _SIG_TO = [
     (r"edac mc\d+: \d+ ce ", "hardware", "repeated corrected ECC (EDAC CE) errors from one DIMM", ["edac", "corrected", "ecc"], "medium"),
     (r"page allocation failure", "memory", "kernel page allocation failure (memory fragmentation)", ["allocation", "memory"]),
     (r"avc:\s*denied|apparmor.*denied", "security", "SELinux AppArmor denial blocked a service", ["denied", "avc", "selinux"]),
+    (r"ext4-fs error|remounting filesystem read-only|aborted journal", "storage", "EXT4 aborted journal, filesystem remounted read-only", ["ext4", "journal"]),
+    (r"ata[0-9]+.*failed command|ata[0-9]+.*exception emask|hard resetting link", "storage", "ATA disk I/O error with link reset", ["ata", "sda"]),
+    (r"i915.*gpu hang|gpu hang: ecode", "gpu", "Intel i915 GPU hang, ring reset", ["i915", "gpu", "hang"]),
+    (r"possible syn flooding|tcp: request_sock", "network", "TCP SYN flooding (request_sock pressure)", ["syn", "flooding", "tcp"]),
 ]
 
 

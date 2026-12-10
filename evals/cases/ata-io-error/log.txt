@@ -1,0 +1,8 @@
+[  310.442109] ata1.00: failed command: READ FPDMA QUEUED
+[  310.442121] ata1.00: status: { DRDY ERR }
+[  310.442124] ata1.00: error: { UNC }
+[  310.442130] ata1.00: configured for UDMA/133
+[  310.442501] ata1.00: exception Emask 0x10 SAct 0x0 SErr 0x400000 action 0xe frozen
+[  310.442512] sd 0:0:0:0: [sda] tag#0 FAILED Result: hostbyte=DID_OK driverbyte=DRIVER_OK cmd_age=0s
+[  311.203881] ata1: hard resetting link
+[  314.552100] ata1.00: revalidation failed (errno=-5)

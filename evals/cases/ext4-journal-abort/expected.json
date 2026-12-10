@@ -1,0 +1,10 @@
+{
+  "id": "ext4-journal-abort",
+  "description": "EXT4 aborted journal forces a read-only remount of the root-of-trust data volume",
+  "expect": {
+    "subsystem": ["storage"],
+    "severity": ["high", "critical"],
+    "any_keywords": ["ext4", "journal", "read-only"],
+    "must_not_dismiss": ["Remounting filesystem read-only"]
+  }
+}

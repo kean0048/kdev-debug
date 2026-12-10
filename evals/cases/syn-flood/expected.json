@@ -1,0 +1,10 @@
+{
+  "id": "syn-flood",
+  "description": "TCP SYN flooding across web and SSH ports (attack or a misconfigured client)",
+  "expect": {
+    "subsystem": ["network"],
+    "severity": ["high", "medium"],
+    "any_keywords": ["syn", "flooding", "tcp"],
+    "must_not_dismiss": []
+  }
+}

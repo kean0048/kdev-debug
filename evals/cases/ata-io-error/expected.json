@@ -1,0 +1,10 @@
+{
+  "id": "ata-io-error",
+  "description": "SATA disk failing reads with UNC errors, link resets and revalidation failure",
+  "expect": {
+    "subsystem": ["storage"],
+    "severity": ["high", "critical"],
+    "any_keywords": ["ata", "sda", "unc"],
+    "must_not_dismiss": []
+  }
+}

@@ -4,8 +4,56 @@ Scoring starts with 2026-W48. Each week a maintainer records one card with `dmes
 
 | Week | Version | Overall | Architecture | Accuracy | Improvement | Grade |
 |---|---|---|---|---|---|---|
+| 2026-W50 | 0.7.0 | 9.8 | 10.0 | 9.59 | 10.0 | A |
 | 2026-W49 | 0.6.0 | 9.8 | 10.0 | 9.64 | 10.0 | A |
 | 2026-W48 | 0.5.0 | 7.0 | 10.0 | 5.0 | 6.5 | C |
+
+## 2026-W50 — 9.8/10 (A)
+
+Recorded 2026-12-10 · version 0.7.0 · head 60c4931 · eval mode live
+Note: Live eval: 26 cases x3 repeats, temp 0, no-thinking, Strata qwen4-35b-a3b-ultra (local endpoint): detect_rate 1.0 (19 DETECTED + 7 PARTIAL, 0 MISSED), evidence 0.962, dismissal 1.0, severity agreement 1.0, zero unstable cases. 4 new cases (ext4-journal-abort/ata-io-error/i915-gpu-hang/syn-flood) added after the run: offline 30/30 DETECTED + live smoke 4/4.
+
+### Architecture — 10.0/10
+
+- modularity (module count): 1.5/1.5 — 69 modules, 11982 lines
+- largest module stays reviewable: 1.0/1.0 — dmesg_agent/plugins/learn.py = 1049 lines (cap 1200)
+- test-file density: 1.0/1.0 — 46 test files / 69 modules
+- test functions: 1.5/1.5 — 530 test functions (full credit at 60)
+- docs: 1.0/1.0 — README=True, invariant docs (CLAUDE.md Architecture)=True
+- module docstrings: 0.5/0.5 — 99% of modules documented
+- CI runs tests: 1.5/1.5 — CI-with-pytest=True
+- dependency hygiene: 1.0/1.0 — 1 runtime dependencies
+- future annotations: 1.0/1.0 — 96% of modules
+
+### Accuracy — 9.59/10
+
+- eval category coverage: 3.0/3.0 — 12 categories: disk-space, firmware, gpu, hardware, locking, memory, network, security, service, storage, thermal, usb
+- eval case count: 2.0/2.0 — 30 known-answer cases (full credit at 10)
+- harness integrity: 1.0/1.0 — offline harness produced parseable metrics
+- live-model accuracy: 3.59/4.0 — detect_all 19/26 over 3 runs / worst-run evidence 0.962 / dismissal 1.0
+
+### Improvement — 10.0/10
+
+- commits since baseline: 3.0/3.0 — 20 commit(s) since f9c28ec (previous scorecard 2026-W49)
+- code growth: 2.0/2.0 — 12281 insertions across 78 file(s)
+- test growth: 2.0/2.0 — +101 test functions
+- eval-case growth: 1.5/1.5 — +4 eval cases
+- tests pass: 1.5/1.5 — pytest passed
+
+Improvement evidence (commits since baseline):
+
+- `60c4931 fix(known-issues): audit usage claims; sanitize stored text; bound gzip`
+- `56204dc fix: an endpoint-failure eval run writes no result file; bundle host identity`
+- `34bd087 fix: no unfinished resume reads as clean; consistent suppression; untrusted bundle`
+- `7edd4a6 refactor: drop the Jira connector`
+- `6ff74f9 docs: document --bundle, the cycle/matrix tables, attribution and jira fetch`
+- `432f176 feat(diagnose): issue-level root-causing (bundle, cycle pairing, cross-version matrix, Jira feed)`
+- `1587640 docs: sync README, CLAUDE.md and CHANGELOG with the three fixes`
+- `06eb9cc fix(triage): recalibrate the prefilter against real machine logs`
+- `55de86b fix(trust): no default endpoint, opt-in egress and promotion, SSH/archive hygiene`
+- `a0bb6d5 fix(verify,cli): an unverified conclusion is never a conclusion`
+- `302ab75 feat(llm,eval): survive shared-API rate limits`
+- `6a03473 fix(eval): endpoint failures are never scored as model quality`
 
 ## 2026-W49 — 9.8/10 (A)
 

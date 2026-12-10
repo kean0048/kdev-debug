@@ -1,0 +1,4 @@
+[  501.112233] TCP: Possible SYN flooding on port 80. Sending cookies. Check SNMP counters.
+[  501.112300] TCP: Possible SYN flooding on port 443. Sending cookies.
+[  502.001122] TCP: request_sock_TCP: Possible SYN flooding on port 22. Sending cookies.
+[  503.445566] TCP: Possible SYN flooding on port 80. Sending cookies. Check SNMP counters.

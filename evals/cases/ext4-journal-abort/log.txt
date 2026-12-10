@@ -1,0 +1,5 @@
+[   42.113201] EXT4-fs error (device sda2): ext4_find_entry:1642: inode #131073: comm apt: directory corruption detected
+[   42.113244] EXT4-fs (sda2): Remounting filesystem read-only
+[   42.201007] Aborting journal on device sda2-8.
+[   42.205311] EXT4-fs error (device sda2): __ext4_journal_start_sb:213: Detected aborted journal
+[   42.210001] systemd-journald[312]: Failed to write to /var/log/journal: Read-only file system

@@ -1,0 +1,143 @@
+{
+  "metadata": {
+    "started_at": "2026-12-10T01:06:38+00:00",
+    "finished_at": "2026-12-10T01:07:09+00:00",
+    "git_head": "60c4931951f394e9dcc00f3bb02f2d05846bbfda",
+    "live": true,
+    "provider": "",
+    "base_url": "http://10.184.74.3:19527/v1",
+    "model": "qwen4-35b-a3b-ultra",
+    "api_style": "openai",
+    "temperature": 0.0,
+    "extra_body": {
+      "chat_template_kwargs": {
+        "enable_thinking": false
+      }
+    },
+    "repeats": 1,
+    "cases": [
+      "ata-io-error",
+      "ext4-journal-abort",
+      "i915-gpu-hang",
+      "syn-flood"
+    ],
+    "python": "3.12.3",
+    "pid": 1800991,
+    "delay_seconds": 0.0,
+    "memory_db": "",
+    "memory_include_candidates": false,
+    "knowledge_db": ""
+  },
+  "runs": [
+    {
+      "run": 1,
+      "metrics": {
+        "cases": 4,
+        "detected": 4,
+        "partial": 0,
+        "missed": 0,
+        "detected_rate": 1.0,
+        "partial_rate": 0.0,
+        "missed_rate": 0.0,
+        "detect_rate": 1.0,
+        "evidence_rate": 1.0,
+        "dismissal_rate": 1.0,
+        "dismissed_as_benign": 0,
+        "kb_cases_with_matches": 0,
+        "kb_usage_entries": 0,
+        "kb_usage_applied": 0,
+        "memory_cases_with_matches": 0,
+        "memory_entries": 0,
+        "llm_error_cases": 0,
+        "no_findings_cases": 0,
+        "false_positive_rate": 0.0,
+        "noise_rate": 1.0
+      },
+      "cases": {
+        "ata-io-error": {
+          "status": "DETECTED",
+          "dismissed_as_benign": "",
+          "severity_ok": true,
+          "severity": "high",
+          "evidence_ok": true,
+          "dismissal_ok": true,
+          "findings_emitted": 1,
+          "expected_count": 1,
+          "detail": "SATA disk sda failed with uncorrectable read error and did not recover after link reset",
+          "kb_matches": 0,
+          "memory_matches": 0,
+          "kb_usage": 0,
+          "kb_applied": 0
+        },
+        "ext4-journal-abort": {
+          "status": "DETECTED",
+          "dismissed_as_benign": "",
+          "severity_ok": true,
+          "severity": "high",
+          "evidence_ok": true,
+          "dismissal_ok": true,
+          "findings_emitted": 1,
+          "expected_count": 1,
+          "detail": "EXT4 directory corruption on sda2 forces read-only remount and journal abort",
+          "kb_matches": 0,
+          "memory_matches": 0,
+          "kb_usage": 0,
+          "kb_applied": 0
+        },
+        "i915-gpu-hang": {
+          "status": "DETECTED",
+          "dismissed_as_benign": "",
+          "severity_ok": true,
+          "severity": "medium",
+          "evidence_ok": true,
+          "dismissal_ok": true,
+          "findings_emitted": 1,
+          "expected_count": 1,
+          "detail": "Intel i915 GPU hang on render ring during Xorg operation",
+          "kb_matches": 0,
+          "memory_matches": 0,
+          "kb_usage": 0,
+          "kb_applied": 0
+        },
+        "syn-flood": {
+          "status": "DETECTED",
+          "dismissed_as_benign": "",
+          "severity_ok": true,
+          "severity": "medium",
+          "evidence_ok": true,
+          "dismissal_ok": true,
+          "findings_emitted": 1,
+          "expected_count": 1,
+          "detail": "TCP SYN flood attack on multiple ports (80, 443, 22)",
+          "kb_matches": 0,
+          "memory_matches": 0,
+          "kb_usage": 0,
+          "kb_applied": 0
+        }
+      }
+    }
+  ],
+  "metrics": {
+    "cases": 4,
+    "detected": 4,
+    "partial": 0,
+    "missed": 0,
+    "detected_rate": 1.0,
+    "partial_rate": 0.0,
+    "missed_rate": 0.0,
+    "detect_rate": 1.0,
+    "evidence_rate": 1.0,
+    "dismissal_rate": 1.0,
+    "dismissed_as_benign": 0,
+    "kb_cases_with_matches": 0,
+    "kb_usage_entries": 0,
+    "kb_usage_applied": 0,
+    "memory_cases_with_matches": 0,
+    "memory_entries": 0,
+    "llm_error_cases": 0,
+    "no_findings_cases": 0,
+    "false_positive_rate": 0.0,
+    "noise_rate": 1.0
+  },
+  "stability": null
+}
