@@ -93,6 +93,16 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ### Added
 
+- **`dmesg-agent tui`** — a two-pane terminal dashboard command plugin
+  (`dmesg_agent/plugins/tui/`): the normal CLI runs as a child process while a
+  fixed-height pipeline checklist redraws in place (cursor movement only, no
+  curses/alternate screen), and on completion a full frame prints — findings
+  table and summary left, context/model/evidence/collections/library/score
+  panels right, status bar bottom. Every argument except `--no-live`,
+  `--width` and `--color` is forwarded verbatim, so the plugin owns no copy of
+  the main options; a non-TTY stdout gets the static frame without escapes;
+  password prompts stay visible; the child's exit code propagates verbatim.
+  A `command` plugin: disabling or deleting it leaves the CLI unchanged.
 - **Deterministic facts for real-machine fault classes** (`facts.py`): unclean
   mounts, firmware/topology load failures per component, driver register-read
   timeouts and USB disconnect/error lines (routine enumeration resets are not

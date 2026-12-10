@@ -537,8 +537,8 @@ The core is a dispatcher; features are plugins under `dmesg_agent/plugins/`
 (seven hook kinds: source, collect, context, deep, post, render, command).
 Removing a plugin file — or disabling one — removes that enhancement without
 breaking the core report; evidence verification and the command whitelist stay
-in the core. The `command` hook is how `dmesg-agent web` and `dmesg-agent learn`
-are provided.
+in the core. The `command` hook is how `dmesg-agent web`, `dmesg-agent learn`
+and `dmesg-agent tui` are provided.
 
 ```bash
 dmesg-agent plugins list                                   # what is loaded, where
@@ -569,6 +569,30 @@ one, `--job-root PATH` to relocate job storage, `--port N` (0 = auto). See
 
 It is a `command` plugin: `DMESG_AGENT_DISABLE_PLUGINS=web` (or deleting
 `dmesg_agent/plugins/web/`) removes it without touching the CLI.
+
+## Terminal dashboard (plugin)
+
+```bash
+dmesg-agent tui dmesg.txt --kernel 6.12            # live two-pane view
+dmesg-agent tui --file dmesg.txt --no-live | cat   # static frame, no escapes
+```
+
+Runs the normal CLI as a child process and renders its run as a two-pane
+dashboard: live pipeline checklist and findings table on the left,
+context / model / evidence / collections / library / score panels on the
+right, status bar at the bottom. Every argument except `--no-live`,
+`--width N` and `--color` is forwarded verbatim to `dmesg-agent`, so the
+plugin never re-declares the main options and gains nothing from them
+changing. While the child runs the checklist is redrawn in place (six fixed
+lines, cursor movement only — no alternate screen, no curses); on completion
+the full frame prints once. A non-TTY stdout gets the static frame with no
+escape sequences. Severity and health labels use the same palette as the
+Markdown report; password prompts (sudo/SSH) stay visible and are still
+answerable; the child's exit code propagates verbatim, and an unverified run
+(exit 5) shows its UNVERIFIED health line in the frame.
+
+It is a `command` plugin: `DMESG_AGENT_DISABLE_PLUGINS=tui` (or deleting
+`dmesg_agent/plugins/tui/`) removes it without touching the CLI.
 
 ## Known-issue store (plugin)
 

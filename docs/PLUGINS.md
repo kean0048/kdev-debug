@@ -108,6 +108,7 @@ The core degrades explicitly and visibly:
 | `post_archive` | no run archive |
 | `render_brief` / `render_html` | `--brief` falls back to the full Markdown report; `--html` warns and is skipped |
 | `web` (command) | `dmesg-agent web` reports “unknown command … plugin disabled or missing”; the CLI is unchanged |
+| `tui` (command) | `dmesg-agent tui` reports “unknown command … plugin disabled or missing”; the CLI is unchanged |
 
 `tests/test_plugins.py::test_core_runs_with_empty_registry` proves the core
 still emits a report when the registry is empty.
@@ -133,4 +134,4 @@ still emits a report when the registry is empty.
 | deep | `deep` (playbooks, multi-round) |
 | post | `knowledge`, `archive` |
 | render | `brief`, `html` |
-| command | `web` (local HTTP UI; see `docs/WEB.md`) |
+| command | `web` (local HTTP UI; see `docs/WEB.md`), `tui` (two-pane terminal dashboard) |
