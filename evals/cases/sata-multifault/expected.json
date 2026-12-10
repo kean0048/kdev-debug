@@ -1,0 +1,12 @@
+{
+  "id": "sata-multifault",
+  "description": "Real multi-fault host log (2002 lines, mostly boot noise) from a live diagnosis verified 46/46 evidence quotes. Three DISTINCT storage faults must each be located as its own finding: (1) critical ata6/sda SATA link failure (SError CommWake, hardreset failed, link slow to respond) that disabled the device and forced EXT4 read-only; (2) high ata2/sdb transient SATA link event (SError PHYRdyChg, [sdb] tag FAILED) that aborted I/O on /works; (3) medium uncleanly-unmounted USB sdc (exFAT/FAT 'not properly unmounted' warnings). The synthetic suite is single-fault only; this is the multi-fault detection case. A 4th finding in the original diagnosis (failed systemd units) came from journal context, not dmesg, so it is not required here. Severity is pinned only for the critical sda fault; sdb/sdc are graded on detection, not a tight band.",
+  "expect": {
+    "findings": [
+      {"subsystem": ["storage"], "severity": ["critical", "high"], "any_keywords": ["sda", "ata6", "serror", "hardreset", "read-only"]},
+      {"subsystem": ["storage"], "any_keywords": ["sdb", "ata2", "phyrdychg"]},
+      {"subsystem": ["storage"], "any_keywords": ["sdc", "exfat", "unmounted"]}
+    ]
+  },
+  "must_not_dismiss": ["sda"]
+}

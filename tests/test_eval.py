@@ -36,7 +36,10 @@ def test_expected_files_valid():
             exp = json.loads((case / "expected.json").read_text())
             assert exp["id"] == case.name
             e = exp["expect"]
-            assert e.get("subsystem") or e.get("any_keywords") or e.get("no_findings"), case.name
+            assert (e.get("subsystem") or e.get("any_keywords")
+                    or e.get("no_findings") or e.get("findings")), case.name
+            for mf in e.get("findings") or []:
+                assert mf.get("subsystem") or mf.get("any_keywords"), case.name
             assert (case / "log.txt").read_text().strip(), case.name
 
 
@@ -138,6 +141,81 @@ def test_score_case_detects_bad_dismissal():
            "dismissed_concerns": [{"counter_evidence_quote": "Out of memory happened",
                                    "quote_verified": True}]}
     assert not score_case(res, expect)["dismissal_ok"]
+
+
+def test_multi_fault_all_matched_is_detected():
+    expect = {"expect": {"findings": [
+        {"subsystem": ["storage"], "severity": ["critical"], "any_keywords": ["sda"]},
+        {"subsystem": ["storage"], "any_keywords": ["sdb"]},
+    ]}, "must_not_dismiss": []}
+    res = {"findings": [
+        {"title": "sda SATA link failure", "subsystem": "storage", "severity": "critical",
+         "next_steps": ["replace the cable"], "evidence": [{"quote": "q1", "verified": True}]},
+        {"title": "sdb transient link event", "subsystem": "storage", "severity": "high",
+         "next_steps": ["monitor"], "evidence": [{"quote": "q2", "verified": True}]},
+    ]}
+    r = score_case(res, expect)
+    assert r["status"] == "DETECTED" and r["expected_count"] == 2
+    assert "matched 2/2" in r["detail"]
+
+
+def test_multi_fault_some_matched_is_partial():
+    expect = {"expect": {"findings": [
+        {"subsystem": ["storage"], "any_keywords": ["sda"]},
+        {"subsystem": ["memory"], "any_keywords": ["oom"]},
+    ]}, "must_not_dismiss": []}
+    res = {"findings": [
+        {"title": "sda link failure", "subsystem": "storage", "severity": "critical",
+         "evidence": [{"quote": "q1", "verified": True}]},
+    ]}
+    r = score_case(res, expect)
+    assert r["status"] == "PARTIAL" and "matched 1/2" in r["detail"]
+
+
+def test_multi_fault_none_matched_is_missed():
+    expect = {"expect": {"findings": [{"subsystem": ["storage"], "any_keywords": ["sda"]}]},
+              "must_not_dismiss": []}
+    r = score_case({"findings": []}, expect)
+    assert r["status"] == "MISSED" and "matched 0/1" in r["detail"]
+
+
+def test_multi_fault_wrong_severity_is_partial():
+    expect = {"expect": {"findings": [
+        {"subsystem": ["storage"], "severity": ["critical"], "any_keywords": ["sda"]},
+    ]}, "must_not_dismiss": []}
+    res = {"findings": [
+        {"title": "sda", "subsystem": "storage", "severity": "low",
+         "evidence": [{"quote": "q", "verified": True}]},
+    ]}
+    r = score_case(res, expect)
+    assert r["status"] == "PARTIAL" and r["severity_ok"] is False
+
+
+def test_multi_fault_requires_distinct_findings():
+    # one finding mentioning both sda and sdb cannot satisfy two expected
+    # faults — each expected fault must match a distinct emitted finding
+    expect = {"expect": {"findings": [
+        {"subsystem": ["storage"], "any_keywords": ["sda"]},
+        {"subsystem": ["storage"], "any_keywords": ["sdb"]},
+    ]}, "must_not_dismiss": []}
+    res = {"findings": [
+        {"title": "storage sda and sdb both flapping", "subsystem": "storage",
+         "severity": "high", "evidence": [{"quote": "q", "verified": True}]},
+    ]}
+    r = score_case(res, expect)
+    assert r["status"] == "PARTIAL" and "matched 1/2" in r["detail"]
+
+
+def test_multi_fault_hallucinated_quote_is_not_detected():
+    expect = {"expect": {"findings": [
+        {"subsystem": ["storage"], "any_keywords": ["sda"]},
+    ]}, "must_not_dismiss": []}
+    res = {"findings": [
+        {"title": "sda", "subsystem": "storage", "severity": "critical",
+         "evidence": [{"quote": "made up", "verified": False}]},
+    ]}
+    r = score_case(res, expect)
+    assert r["status"] == "PARTIAL" and r["evidence_ok"] is False
 
 
 def test_llm_error_becomes_missed_not_crash():

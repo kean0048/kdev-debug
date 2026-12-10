@@ -157,6 +157,76 @@ def score_case(result: dict, expect: dict) -> dict:
                        if emitted_titles else "hallucinated quote on a clean log"),
         }
 
+    # Multi-fault case: `expect.findings` is a list and each expected fault
+    # must match a *distinct* emitted finding. DETECTED = all matched, PARTIAL
+    # = some, MISSED = none. Single-fault cases (no `findings` list) fall
+    # through to the logic below, so the existing 26 cases are untouched.
+    expected_faults = exp.get("findings") or []
+    if expected_faults:
+        emitted = [it for tier in ("findings", "inconclusive_concerns")
+                   for it in (result.get(tier) or []) if isinstance(it, dict)]
+        used: set[int] = set()
+        matched: list[dict] = []
+        sev_ok_mf = True
+        for ef in expected_faults:
+            ef_subs = [_norm(s) for s in ef.get("subsystem", [])]
+            ef_kws = [_norm(k) for k in ef.get("any_keywords", [])]
+            ef_sev = [_norm(s) for s in ef.get("severity", [])]
+            for idx, it in enumerate(emitted):
+                if idx in used:
+                    continue
+                sub = _norm(it.get("subsystem", ""))
+                sub_ok = any(w in sub or sub in w for w in ef_subs) if ef_subs else True
+                kw_ok = any(k in _item_text(it) for k in ef_kws) if ef_kws else True
+                if sub_ok and kw_ok:
+                    used.add(idx)
+                    matched.append(it)
+                    if ef_sev:
+                        got = _norm(it.get("severity", it.get("estimated_severity", "")))
+                        if got not in ef_sev:
+                            sev_ok_mf = False
+                    break
+        total, n = len(expected_faults), len(matched)
+        dismissed_mf = ""
+        for ef in expected_faults:
+            ef_kws = [_norm(k) for k in ef.get("any_keywords", [])]
+            if not ef_kws:
+                continue
+            for d in result.get("dismissed_concerns") or []:
+                if not isinstance(d, dict):
+                    continue
+                txt = _norm(" ".join(str(d.get(k, "")) for k in
+                            ("title", "why_not_a_problem", "counter_evidence_quote")))
+                if any(k in txt for k in ef_kws):
+                    dismissed_mf = str(d.get("title") or "untitled")
+                    break
+            if dismissed_mf:
+                break
+        not_dismissed = True
+        for phrase in expect.get("must_not_dismiss", []) or []:
+            p = _norm(phrase)
+            for d in result.get("dismissed_concerns") or []:
+                if isinstance(d, dict) and p in _norm(d.get("counter_evidence_quote", "")):
+                    not_dismissed = False
+        if n == 0:
+            status = "MISSED"
+        elif n == total and sev_ok_mf and no_halluc:
+            status = "DETECTED"
+        else:
+            status = "PARTIAL"
+        return {
+            "status": status,
+            "dismissed_as_benign": dismissed_mf,
+            "severity_ok": sev_ok_mf,
+            "evidence_ok": no_halluc,
+            "dismissal_ok": not_dismissed,
+            "findings_emitted": len([x for x in (result.get("findings") or [])
+                                     if isinstance(x, dict)]),
+            "expected_count": total,
+            "detail": (f"matched {n}/{total} expected faults"
+                       + (f"; DISMISSED AS BENIGN: {dismissed_mf}" if dismissed_mf else "")),
+        }
+
     steps = [str(s).strip() for s in ((located or {}).get("next_steps") or []) if str(s).strip()]
     # A dismissed version of the expected issue is still a miss (otherwise a
     # model could "locate" everything by dismissing everything) — but say so:
@@ -220,6 +290,17 @@ _SIG_TO = [
     (r"rcu.*stall", "locking", "RCU stall", ["rcu", "stall"]),
     (r"hard lockup", "locking", "Hard lockup watchdog", ["lockup", "watchdog"]),
     (r"xfs.*corruption|unmount and run xfs_repair", "storage", "XFS metadata corruption", ["xfs", "corruption"]),
+    # sata-multifault: three distinct storage faults, matched per-device so the
+    # offline stub reproduces a multi-fault log (ata6 ≠ ata2; CommWake appears on
+    # both so it is never used as a discriminator).
+    (r"ata6.*serror|ata6.*hardreset failed|ext4-fs \(sda\).*read-only", "storage",
+     "ata6/sda SATA link failure disabled the device, EXT4 forced read-only",
+     ["sda", "ata6", "serror"], "critical"),
+    (r"ata2.*serror|phyrdychg|\[sdb\].*tag.*failed", "storage",
+     "ata2/sdb transient SATA link event aborted I/O", ["sdb", "ata2"], "high"),
+    (r"exfat-fs.*not properly unmounted|fat-fs.*not properly unmounted", "storage",
+     "USB sdc uncleanly unmounted, exFAT/FAT corruption warnings",
+     ["sdc", "exfat", "unmounted"], "medium"),
     (r"usb .*disconnect", "usb", "USB disconnect/reset", ["usb", "disconnect"]),
     (r"nic link is (down|up)", "network", "NIC link flap", ["link", "nic"]),
     (r"firmware load.*failed", "firmware", "Firmware load failed", ["firmware", "failed"]),
