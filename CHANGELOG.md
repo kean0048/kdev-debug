@@ -93,6 +93,39 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ### Added
 
+- **Message-template keys make known-issue recall precise.** A new
+  `dmesg_agent/templates.py` masks volatile parts of a log line (timestamps,
+  addresses, counters, pids) into a stable template; the same failure prints
+  the same template on any machine and in any community report quoting it.
+  Records now store `templates_json`, recall scores an exact template match
+  above every other signal (`exact_template` weight 4.0), and a template hit
+  alone is enough to surface a record. `dmesg-agent learn --backfill-templates`
+  fills the key on records ingested before it existed (offline, no LLM).
+  `evals/kb_audit.py` measures the yardstick: useful-recall rate (on-topic AND
+  actionable) per eval case, before/after any matching change.
+- **Kernel message origin correlation.** With `--kernel-src`, the log's fault
+  message templates are located in the source tree: where the line is printed
+  (`file:line`), which release introduced it (`git log -S` + `describe
+  --contains`), and fix candidates touching that file with their release tags —
+  so "is this already fixed in my kernel?" becomes deterministic evidence, not
+  a guess. Rendered as a `[Kernel message origin]` context section.
+- **Version-applicability negative signals.** A known-issue match whose fix
+  lands in a release at or before the running kernel is labelled `ALREADY
+  FIXED` (a negative signal: unlikely to be the cause); one landing later is
+  labelled `NOT yet in the running kernel` (an upgrade candidate). Previously
+  every match read as a lead.
+- **Commit-hash claims are verified like quotes.** A finding asserting a fix
+  commit must have that hash appear in the log or the supplied context
+  (known issues / source correlation / facts); otherwise it is recorded as an
+  `unverified_commits` claim and the report banner says so. Supplementary
+  pointers do not demote an otherwise well-evidenced finding.
+- **`dmesg-agent skills`** — skill crystallization (borrowed from
+  GenericAgent: "don't preload skills, evolve them"): every confirmed case
+  exports as a markdown recipe (trigger signatures, verbatim evidence, root
+  cause, kernel range, and the whitelisted collection commands for its
+  subsystem). `skills list|show|build`, files under the data dir, git-
+  commitable. Not injected automatically — confirmed cases still drive the
+  fast path.
 - **`dmesg-agent tui`** — a two-pane terminal dashboard command plugin
   (`dmesg_agent/plugins/tui/`): the normal CLI runs as a child process while a
   fixed-height pipeline checklist redraws in place (cursor movement only, no

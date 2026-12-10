@@ -581,7 +581,7 @@ def _warn_plugin(fn, kind: str, e: Exception) -> None:
 
 
 _BUILTIN_COMMANDS = {"config", "check", "eval", "cases", "score", "plugins",
-                     "completion"}
+                     "completion", "skills"}
 
 
 def _run_cli(argv: list[str] | None = None) -> int:
@@ -597,6 +597,9 @@ def _run_cli(argv: list[str] | None = None) -> int:
         return _eval_main(argv[1:])
     if argv and argv[0] == "cases":
         return cases_main(argv[1:])
+    if argv and argv[0] == "skills":
+        from .skills import skills_main
+        return skills_main(argv[1:])
     if argv and argv[0] == "score":
         return score_main(argv[1:])
     if argv and argv[0] == "plugins":
@@ -798,10 +801,16 @@ def _run_cli(argv: list[str] | None = None) -> int:
     if isinstance(ctx.result, dict):
         if ctx.facts:
             ctx.result["facts"] = ctx.facts
-        ctx.summary = verify_result(ctx.result, ctx.corpus)
+        ctx.summary = verify_result(
+            ctx.result, ctx.corpus,
+            context_texts=[ctx.known_issues_text, ctx.source_text,
+                           ctx.facts_text, ctx.memory_text])
         # unverified conclusions must not reach the case library, the archive or
         # the report as confirmed findings
         ctx.verify = enforce_verification(ctx.result)
+        ctx.result["verification"]["unverified_commits"] = \
+            ctx.summary.commit_unverified
+        ctx.result["verification"]["commit_claims"] = ctx.summary.commit_claims
     else:
         ctx.summary = VerifySummary()
     for post in registry.get("post"):
