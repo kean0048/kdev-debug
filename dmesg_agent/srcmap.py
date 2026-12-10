@@ -42,6 +42,24 @@ class SrcInfo:
     fixes: list[dict] = field(default_factory=list)  # fix commits touching this file
 
 
+@dataclass
+class MessageSite:
+    """A log message template located in the kernel source.
+
+    `first_tag` is the first release containing the line that prints the
+    message; `fixes` are commits touching that file whose subject mentions a
+    fix. Together they answer "where does this line come from, and is a fix
+    for it already upstream / in my kernel?"
+    """
+    template: str
+    phrase: str
+    file: str
+    line: int
+    first_tag: str = ""
+    candidates: list[str] = field(default_factory=list)
+    fixes: list[dict] = field(default_factory=list)
+
+
 _KVER_RE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
 _RC_RE = re.compile(r"-rc(\d+)")
 
@@ -221,6 +239,134 @@ class SrcMap:
                 break
         self._fix_cache[rel_path] = fixes
         return fixes
+
+    # ----------------------------------------------------- message templates
+
+    _FP = r"^[A-Za-z_][A-Za-z0-9_ *]*\("
+
+    @staticmethod
+    def literal_phrase(template: str, min_letters: int = 12) -> str:
+        """The longest literal run of a normalized template.
+
+        `nvme nvme#: i/o # qid # timeout, reset controller` ->
+        `timeout, reset controller`: a fixed string the source must contain.
+        Any token a mask touched is dropped (the real source has a format
+        specifier there, not the masked token); the longest surviving run is
+        the phrase to grep for.
+        """
+        best, run = "", []
+        for token in (template or "").split():
+            if "#" in token:
+                run = []
+                continue
+            run.append(token)
+            phrase = " ".join(run).strip(" ,:;()[]")
+            if sum(c.isalpha() for c in phrase) >= min_letters \
+                    and len(phrase) > len(best):
+                best = phrase
+        return best
+
+    def find_message(self, templates: list[str], running_kernel: str = "",
+                     cap: int = 3) -> list[MessageSite]:
+        """Locate the source of each log message template.
+
+        Deterministic: a case-insensitive fixed-string grep for the template's
+        literal phrase, then the first commit that introduced the line
+        (`git log -S`, oldest) and its first release tag (`git describe
+        --contains`), plus fix candidates for the file. Answers "where is this
+        printed, and is it already fixed in my kernel?"
+        """
+        if not self.available:
+            return []
+        hits: list[MessageSite] = []
+        seen: set[tuple[str, str]] = set()
+        for template in templates[:max(0, cap)]:
+            phrase = self.literal_phrase(template)
+            if not phrase:
+                continue
+            if (template, phrase) in seen:
+                continue
+            seen.add((template, phrase))
+            out = _git(str(self.tree), "grep", "-I", "-n", "-i", "-F", "-e",
+                       phrase, "--", "*.c", "*.h", timeout=60)
+            if not out:
+                continue
+            file, lineno = "", 0
+            others: list[str] = []
+            for raw in out.splitlines()[:6]:
+                path, _, rest = raw.partition(":")
+                num, _, _line = rest.partition(":")
+                if not file:
+                    file, lineno = path, int(num) if num.isdigit() else 0
+                else:
+                    others.append(f"{path}:{num}")
+            if not file:
+                continue
+            # `git log -S` is case-sensitive; the normalized template is
+            # casefolded, so recover the phrase as it appears in the source
+            # line that grep matched.
+            spot = self._source_phrase(file, lineno, phrase) or phrase
+            first_tag = ""
+            intro = _git(str(self.tree), "log", "-S", spot, "--reverse",
+                         "--format=%h", "--", file, timeout=60).split()
+            if intro:
+                first_tag = _git(str(self.tree), "describe", "--contains",
+                                 intro[0], "--tags", "--abbrev=0",
+                                 timeout=30).strip().split("~")[0]
+            hits.append(MessageSite(
+                template=template, phrase=phrase, file=file, line=lineno,
+                first_tag=first_tag, candidates=others[:3],
+                fixes=self._fix_candidates(file)))
+        return hits
+
+    def _source_phrase(self, rel_path: str, lineno: int, phrase: str) -> str:
+        """The phrase as written in the source line (original case), or ''."""
+        try:
+            line = (self.tree / rel_path).read_text(
+                encoding="utf-8", errors="replace").splitlines()[lineno - 1]
+        except (OSError, IndexError):
+            return ""
+        pos = line.lower().find(phrase)
+        if pos < 0:
+            return ""
+        return line[pos:pos + len(phrase)]
+
+    def render_messages(self, hits: list[MessageSite],
+                        running_kernel: str = "", budget: int = 8_000
+                        ) -> str:
+        """Render message-origin findings for the prompt (never evidence)."""
+        if not hits:
+            return ""
+        parts = ["[Kernel message origin] where each log message is printed in "
+                 "the source tree, when it was introduced, and whether a fix "
+                 "touching that file is already in the running kernel:"]
+        used = len(parts[0])
+        for h in hits:
+            status = ""
+            if h.first_tag:
+                inc = (kernel_includes_tag(running_kernel, h.first_tag)
+                       if running_kernel else None)
+                if inc is False:
+                    status = (f" Introduced in {h.first_tag}, which is NEWER "
+                              f"than the running kernel {running_kernel} — "
+                              f"the running kernel has an older variant of "
+                              f"this code path.")
+                elif inc is True:
+                    status = (f" Introduced in {h.first_tag} (<= running "
+                              f"kernel {running_kernel}).")
+            chunk = (f"\n### message `{h.template[:120]}`\n"
+                     f"Printed at {h.file}:{h.line}.{status}")
+            if h.candidates:
+                chunk += "\nOther print sites: " + ", ".join(h.candidates)
+            for fx in h.fixes[:2]:
+                tag = fx.get("first_tag") or "no release yet"
+                chunk += (f"\nFix candidate: {fx['commit']} {fx['subject']} "
+                          f"(first release {tag})")
+            if used + len(chunk) > budget:
+                break
+            parts.append(chunk)
+            used += len(chunk)
+        return "\n".join(parts)
 
     def _extract_body(self, rel_path: str, start_line: int, cap: int = 120) -> str:
         try:

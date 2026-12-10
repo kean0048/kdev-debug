@@ -67,3 +67,26 @@ def test_drift_and_fabrication_still_distinct():
         {"line": 1, "quote": "totally invented"}]}]}
     verify_result(result, log)
     assert result["findings"][0]["evidence"][0]["verified"] is False
+
+
+def test_commit_claim_verified_against_context():
+    r = _result([{"line": 2, "quote": "Out of memory: Killed process 12345 (chrome)"}])
+    r["findings"][0]["root_cause_hypothesis"] = "fixed by commit abc1234def"
+    s = verify_result(r, LOG, context_texts=["see upstream commit abc1234def"])
+    assert s.commit_claims == 1 and s.commit_unverified == 0
+    assert "unverified_commits" not in r["findings"][0]
+
+
+def test_invented_commit_claim_flagged():
+    r = _result([{"line": 2, "quote": "Out of memory: Killed process 12345 (chrome)"}])
+    r["findings"][0]["root_cause_hypothesis"] = "regression fixed in 1a2b3c4d5e"
+    s = verify_result(r, LOG, context_texts=["unrelated context"])
+    assert s.commit_claims == 1 and s.commit_unverified == 1
+    assert r["findings"][0]["unverified_commits"] == ["1a2b3c4d5e"]
+
+
+def test_bare_number_is_not_a_commit():
+    r = _result([{"line": 2, "quote": "Out of memory: Killed process 12345 (chrome)"}])
+    r["findings"][0]["severity_explanation"] = "killed 12345678 pages"
+    s = verify_result(r, LOG)
+    assert s.commit_claims == 0

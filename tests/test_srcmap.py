@@ -1,7 +1,12 @@
 import subprocess
 from pathlib import Path
 
-from dmesg_agent.srcmap import SrcMap, extract_symbols, kernel_includes_tag
+from dmesg_agent.srcmap import (
+    SrcMap,
+    extract_symbols,
+    kernel_includes_tag,
+)
+from dmesg_agent.templates import normalize_template
 
 TRACE = [
     "[ 3456.789150] RIP: 0010:ext4_writepages+0x1a2/0x4d0 [ext4]",
@@ -36,6 +41,11 @@ void wb_workfn(struct work_struct *work)
 
 static void ext4_writepages_helper(void)
 {
+}
+
+static void ext4_report_failure(unsigned long ino)
+{
+	pr_warn("EXT4-fs error: failed to write inode %lu\\n", ino);
 }
 """
     (tree / "fs" / "ext4" / "inode.c").write_text(src)
@@ -113,3 +123,35 @@ def test_render_fix_status_for_running_kernel(tmp_path):
     assert "Fix candidates" in text and "at or after it upstream" in text
     text2, _ = sm.render([("ext4_writepages", "ext4")], running_kernel="6.11.0")
     assert "NOT in the running kernel" in text2 and "backport" in text2
+
+
+def test_literal_phrase_drops_masked_edges():
+    t = normalize_template(
+        "[ 12.5] nvme nvme0: I/O 120 QID 3 timeout, reset controller")
+    phrase = SrcMap.literal_phrase(t)
+    # the whole literal tail survives; the masked-value neighbours are gone
+    assert "timeout, reset controller" in phrase
+    assert "#" not in phrase
+
+
+def test_find_message_locates_print_site(tmp_path):
+    tree = make_tree(tmp_path)
+    _git(tree, "tag", "v7.0-rc1")
+    sm = SrcMap(str(tree), cache_dir=tmp_path / "cache")
+    tpl = normalize_template(
+        "[ 88.1] EXT4-fs error: failed to write inode 12345")
+    hits = sm.find_message([tpl], running_kernel="7.4.0")
+    assert hits, "the message print site should be found"
+    hit = hits[0]
+    assert hit.file.endswith("fs/ext4/inode.c") and hit.line > 0
+    assert hit.first_tag == "v7.0-rc1"
+    text = sm.render_messages(hits, running_kernel="7.4.0")
+    assert "Printed at" in text and "fs/ext4/inode.c" in text
+
+
+def test_find_message_none_for_absent_text(tmp_path):
+    tree = make_tree(tmp_path)
+    sm = SrcMap(str(tree), cache_dir=tmp_path / "cache")
+    tpl = normalize_template("[1.0] rcu: INFO: rcu_preempt detected stalls")
+    assert sm.find_message([tpl]) == []
+    assert sm.render_messages([]) == ""

@@ -21,10 +21,35 @@ class VerifySummary:
     total: int = 0
     passed: int = 0
     line_mismatch: int = 0  # content found but the line number did not match
+    commit_claims: int = 0
+    commit_unverified: int = 0
 
     @property
     def rate(self) -> str:
         return f"{self.passed}/{self.total}"
+
+
+# A commit hash the model asserts: 8-40 hex chars with at least one digit AND
+# one letter (so a bare number or a plain word is not mistaken for a pointer),
+# not part of a longer hex run.
+_COMMIT_RE = re.compile(r"(?<![0-9a-zA-Z])[0-9a-fA-F]{8,40}(?![0-9a-zA-Z])")
+_CLAIM_FIELDS = ("title", "root_cause_hypothesis", "severity_explanation",
+                 "causal_chain")
+
+
+def commit_claims(finding: dict) -> list[str]:
+    """Commit-looking tokens the finding asserts in its prose or next_steps."""
+    texts = [str(finding.get(k) or "") for k in _CLAIM_FIELDS]
+    steps = finding.get("next_steps")
+    if isinstance(steps, list):
+        texts.extend(str(s) for s in steps)
+    found: list[str] = []
+    for text in texts:
+        for token in _COMMIT_RE.findall(text):
+            if any(c.isdigit() for c in token) and any(c.isalpha() for c in token) \
+                    and token not in found:
+                found.append(token)
+    return found
 
 
 def normalize(line: str) -> str:
@@ -87,10 +112,19 @@ def _dicts(items) -> list[dict]:
     return [item for item in items if isinstance(item, dict)]
 
 
-def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
-    """Mutates result in place: tags each evidence entry with verified / actual_line."""
+def verify_result(result: dict, log_lines: list[str],
+                  context_texts: list[str] | None = None) -> VerifySummary:
+    """Mutates result in place: tags each evidence entry with verified / actual_line.
+
+    `context_texts` is the non-evidence material also shown to the model
+    (known issues, source correlation, facts). A commit hash a finding asserts
+    must appear there or in the log; otherwise it is recorded as an unverified
+    commit claim. A commit pointer is supplementary, so it is reported, not a
+    reason to demote an otherwise well-evidenced finding.
+    """
     summary = VerifySummary()
     corpus = Corpus(log_lines)
+    context_blob = "\n".join(context_texts or []).casefold()
     for finding in _dicts(result.get("findings")):
         any_verified = False
         for ev in _dicts(finding.get("evidence")):
@@ -122,6 +156,17 @@ def verify_result(result: dict, log_lines: list[str]) -> VerifySummary:
                 except (TypeError, ValueError):
                     ev["actual_line"] = found_at
         finding["evidence_verified"] = any_verified
+        # A commit/version assertion is a factual claim like a quote; verify
+        # it against what the model was shown instead of trusting it.
+        claims = commit_claims(finding)
+        if claims:
+            summary.commit_claims += len(claims)
+            missing = [c for c in claims
+                       if c.casefold() not in corpus._joined
+                       and c.casefold() not in context_blob]
+            if missing:
+                summary.commit_unverified += len(missing)
+                finding["unverified_commits"] = missing
 
     for c in _dicts(result.get("inconclusive_concerns")):
         for ev in _dicts(c.get("evidence")):

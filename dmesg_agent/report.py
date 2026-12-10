@@ -85,6 +85,10 @@ def unverified_notice(result: dict | None) -> list[str]:
     if ver.get("reverted_dismissals"):
         lines.append(f"**{ver['reverted_dismissals']} dismissal(s) were reverted: they had no "
                      "verifiable counter-evidence quote.**")
+    if ver.get("unverified_commits"):
+        lines.append(f"**{ver['unverified_commits']} commit hash(es) in the conclusions could "
+                     "not be traced to the log or the supplied context — treat those fix "
+                     "pointers as unverified.**")
     if errors:
         lines.append(f"**The model broke the evidence contract {len(errors)} time(s) even after "
                      "the retry; treat every conclusion below as unverified.**")
