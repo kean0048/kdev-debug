@@ -81,9 +81,9 @@ def test_validate_dismissed_needs_counter_evidence():
 
 def test_validate_known_issue_usage_contract():
     r = good_result()
-    # records injected, usage missing entirely
-    errors = validate_analysis(r, LOG, known_issue_ids=[1, 2])
-    assert any("known_issue_usage" in e for e in errors)
+    # records injected, usage omitted entirely: tolerated (report says
+    # "not reported") — bookkeeping must not force a full re-analysis
+    assert validate_analysis(r, LOG, known_issue_ids=[1, 2]) == []
     # complete and legal (a string id is accepted)
     r["known_issue_usage"] = [
         {"id": 1, "used": "applied", "why": "shaped the root cause"},
@@ -101,7 +101,8 @@ def test_validate_known_issue_usage_contract():
     assert any("used" in e for e in errors)
     assert any("why" in e for e in errors)
     assert any("duplicates" in e for e in errors)
-    assert any("missing" in e for e in errors)  # #2 never accounted for
+    # omitted records (#2) are allowed
+    assert not any("missing" in e for e in errors)
     # usage without any injection is fabrication
     r2 = good_result()
     r2["known_issue_usage"] = [{"id": 1, "used": "applied", "why": "x"}]
@@ -111,8 +112,9 @@ def test_validate_known_issue_usage_contract():
     assert validate_analysis(good_result(), LOG) == []
 
 
-def test_run_analysis_retries_on_bad_known_issue_usage():
-    bad = json.dumps(good_result())  # schema-valid but no usage entries
+def test_run_analysis_retries_on_malformed_known_issue_usage():
+    bad = json.dumps({**good_result(), "known_issue_usage": [
+        {"id": 99, "used": "applied", "why": "invented"}]})
     good = json.dumps({**good_result(), "known_issue_usage": [
         {"id": 7, "used": "rejected", "why": "different issue"}]})
     client = FakeClient([bad, good])
@@ -298,3 +300,57 @@ def test_render_history_bounds_output():
     text = render_history(h, max_chars=150)
     assert "history truncated" in text
     assert len(text) < 220
+
+
+def test_plan_deep_checks_asks_ai_and_only_accepts_whitelisted_ids():
+    from dmesg_agent.analyze import plan_deep_checks
+    concern = {"title": "High RX dropped packet count on enp4s0 Full Duplex ring buffer",
+               "subsystem": "network", "signal_reason": "RX dropped packets",
+               "hypothesis": "network stack", "verification_question": "check NIC counters"}
+    client = FakeClient([json.dumps({
+        "checks": ["network:0", "network:1", "made-up:7"],
+        "why": "NIC counters and link history answer the drop question"})])
+    cmds, why = plan_deep_checks(client, concern, set())
+    assert why.startswith("NIC counters")
+    assert [c.why for c in cmds] == ["link up/down history (flap frequency)",
+                                     "NIC error/drop counters"]
+    assert "High RX dropped" in client.calls[0][1]["content"]
+    assert "network:1" in client.calls[0][1]["content"]  # catalog shown to AI
+
+
+def test_deep_dive_uses_ai_planner_not_keyword_routing():
+    from dmesg_agent.playbooks import deep_commands_by_ids
+    plan_cmds, _ = deep_commands_by_ids(["network:0", "network:1"])
+    r = good_result()
+    concern = r["inconclusive_concerns"][0]
+    concern.update({
+        "title": "High RX dropped packet on enp4s0 (Full Duplex, ring buffer, disk full, nvidia)",
+        "subsystem": "network", "signal_reason": "RX dropped packets on enp4s0",
+        "hypothesis": "kernel network stack; mentions full duplex and ring buffer",
+        "verification_question": "check NIC drop counters"})
+    outs = {c.cmd: "NIC Link is Up 1000 Mbps\n" for c in plan_cmds}
+    ex = FakeExecutor(outs)
+    verdict = {"verdict": "dismissed", "reason": "no link flaps and no NIC errors",
+               "evidence": [{"source": "network:0", "quote": "NIC Link is Up 1000 Mbps",
+                             "why": "clean link"}], "next_steps": []}
+    planner_calls = []
+
+    def planner(c, exclude, gap):
+        planner_calls.append((c.get("title"), set(exclude), gap))
+        return plan_cmds, "only network checks apply"
+
+    result, _ = deep_dive(FakeClient([json.dumps(verdict)]), ex, r, LOG,
+                          RawBundle(dmesg_text="", source="fake"),
+                          max_rounds=1, planner=planner)
+    assert len(planner_calls) == 1 and planner_calls[0][2] == ""
+    ran = " ".join(cmd for cmd, _ in ex.runs)
+    assert "ethtool" in ran and "journalctl -k" in ran
+    assert "df -i" not in ran and "smartctl" not in ran and "nvidia" not in ran
+    assert result["dismissed_concerns"][-1]["deep_dismissed"] is True
+
+
+def test_plan_deep_checks_falls_back_on_bad_planner_output():
+    from dmesg_agent.analyze import plan_deep_checks
+    concern = {"title": "x", "subsystem": "network"}
+    assert plan_deep_checks(FakeClient(["not json at all"]), concern, set()) is None
+    assert plan_deep_checks(FakeClient([json.dumps({"nope": 1})]), concern, set()) is None

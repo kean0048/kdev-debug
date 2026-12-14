@@ -13,6 +13,7 @@ sudo and trigger a password prompt).
 
 from __future__ import annotations
 
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
@@ -52,9 +53,12 @@ SIGNATURE_TO_SUBSYSTEM = {
 SUBSYSTEM_KEYWORDS = {
     "memory": ["memory", "oom", "swap", "malloc", "page", "allocation"],
     "storage": ["storage", "disk", "nvme", "sata", "ata", "i/o", "io ", "block", "ext4", "xfs", "btrfs", "file system", "jbd2", "sector"],
-    "gpu": ["gpu", "amdgpu", "nvidia", "nouveau", "drm", "vram", "ring", "graphics", "display"],
+    "gpu": ["gpu", "amdgpu", "nvidia", "nouveau", "drm", "vram", "ring timeout", "gpu ring",
+            "graphics", "display"],
     "thermal": ["thermal", "temperature", "throttl", "overheat", "cooling", "fan"],
-    "network": ["network", "eth", "wlan", "wifi", "tcp ", "nic", "interface", "link flap", "link"],
+    "network": ["network", "ethernet", "eth", "wlan", "wifi", "tcp", "nic", "interface",
+                "link flap", "link is down", "link is up", "nic link", "packet", "packets",
+                "socket", "rx dropped", "tx dropped"],
     "locking": ["lock", "deadlock", "watchdog", "hung", "stuck", "schedul", "cpu#", "soft lockup", "rcu"],
     "security": ["security", "audit", "apparmor", "selinux", "avc", "denied", "permission", "seccomp"],
     "usb": ["usb", "hid", "peripheral"],
@@ -63,7 +67,8 @@ SUBSYSTEM_KEYWORDS = {
     "hardware": ["hardware", "mce", "machine check", "edac", "ecc", "dimm", "pcie", "aer", "motherboard"],
     "service": ["service", "systemd", "unit", "daemon", "socket", "timer", "mount unit"],
     "userspace": ["application", "app", "crash", "core dump", "coredump", "segfault", "abort", "library", "python", "java"],
-    "disk-space": ["space", "full", "enospc", "no space", "inode", "quota", "log rotation"],
+    "disk-space": ["disk space", "disk-space", "disk full", "filesystem full", "no space",
+                   "enospc", "inode", "quota", "log rotation", "disk usage", "out of space"],
     "package": ["package", "dpkg", "apt", "dnf", "rpm", "dependency", "broken", "half-installed", "upgrade"],
     "net-config": ["address", "route", "gateway", "dns", "resolver", "dhcp", "configuration", "nameserver", "bond"],
     "performance": ["slow", "latency", "load", "pressure", "backlog", "congest", "throughput", "iowait"],
@@ -145,7 +150,7 @@ DEEP_BY_SUBSYSTEM: dict[str, list[CollectCmd]] = {
         CollectCmd("ps -eo pid,user,rss,vmess,stat,comm --sort=-rss | head -20", "per-process memory detail"),
     ],
     "storage": [
-        CollectCmd("for d in $(lsblk -dn -o NAME 2>/dev/null | head -6); do echo \"== /dev/$d\"; smartctl -H -A /dev/$d 2>&1 | grep -iE 'overall health|Reallocated|Pending Sector|Uncorrect|Wear Leveling|Percentage Used|Temperature|Power On Hours'; done", "SMART health and key attributes for all disks", sudo=True, timeout=10),
+        CollectCmd("command -v smartctl >/dev/null 2>&1 || echo 'smartctl not installed (install smartmontools)'; for d in $(lsblk -dn -o NAME 2>/dev/null | head -6); do echo \"== /dev/$d\"; smartctl -H -A /dev/$d 2>&1 | grep -iE 'overall health|Reallocated|Pending Sector|Uncorrect|Wear Leveling|Percentage Used|Temperature|Power On Hours'; done", "SMART health and key attributes for all disks", sudo=True, timeout=10),
         CollectCmd("journalctl -k --no-pager | grep -iE 'blk_update_request|I/O error|nvme[0-9]|ata[0-9]+\\.[0-9]|EXT4-fs error|XFS.*error' | tail -80", "all historical I/O errors for this disk", sudo=True),
     ],
     "gpu": [
@@ -218,10 +223,25 @@ def subsystems_from_signatures(names: set[str]) -> set[str]:
     return {SIGNATURE_TO_SUBSYSTEM[s] for s in names if s in SIGNATURE_TO_SUBSYSTEM}
 
 
+_SUBSYSTEM_RES: dict[str, re.Pattern] = {
+    sub: re.compile(
+        r"(?<![a-z0-9_])(?:" +
+        "|".join(re.escape(k.strip().lower()) for k in kws) +
+        r")", re.IGNORECASE)
+    for sub, kws in SUBSYSTEM_KEYWORDS.items()
+}
+
+
 def subsystems_from_text(text: str) -> set[str]:
-    text = text.lower()
-    return {sub for sub, kws in SUBSYSTEM_KEYWORDS.items()
-            if any(k.lower() in text for k in kws)}
+    """Subsystems whose keywords start a word in `text`.
+
+    A left word boundary keeps generic words from leaking across subsystems
+    ("string" does not match gpu "ring"), while still allowing prefixes like
+    nvme -> nvmet-tcp / ata -> ata6. Generic keywords ("full", "ring", "space",
+    bare "link") were removed so "Full Duplex" and "ring buffer" cannot pull in
+    disk-space / gpu."""
+    text = str(text or "").lower()
+    return {sub for sub, pat in _SUBSYSTEM_RES.items() if pat.search(text)}
 
 
 def _truncate(text: str, n: int) -> str:
@@ -248,11 +268,17 @@ def run_prefetch(executor: Executor, signature_names: set[str]) -> list[Collecte
 
 
 def run_deep(executor: Executor, concern_text: str,
-             exclude: set[str] | None = None) -> list[CollectedEvidence]:
-    """Deep collection: route the concern text to subsystems, run the matching
-    playbooks (sudo allowed), capped in count. ``exclude`` skips commands that
-    an earlier round already ran, so a follow-up round collects new data."""
-    subs = subsystems_from_text(concern_text)
+             exclude: set[str] | None = None,
+             preferred: str | None = None) -> list[CollectedEvidence]:
+    """Deep collection: route the concern to a subsystem, run the matching
+    playbooks (sudo allowed), capped in count. ``preferred`` is the concern's
+    own subsystem (primary) and wins over loose keyword matching on prose (a
+    storage concern mentioning "link failure" must not pull in network or
+    locking commands). ``exclude`` skips commands an earlier round already ran."""
+    if preferred and preferred in DEEP_BY_SUBSYSTEM:
+        subs = {preferred}
+    else:
+        subs = subsystems_from_text(concern_text)
     cmds: list[CollectCmd] = []
     seen: set[str] = set()
     for sub in sorted(subs):
@@ -260,6 +286,50 @@ def run_deep(executor: Executor, concern_text: str,
             if c.cmd not in seen and not (exclude and c.cmd in exclude):
                 seen.add(c.cmd)
                 cmds.append(c)
+    return _run(executor, cmds[:DEEP_MAX_CMDS_PER_CONCERN],
+                DEEP_MAX_CMDS_PER_CONCERN * DEEP_MAX_CHARS_PER_CMD, skip_sudo=False)
+
+
+def deep_check_catalog(exclude: set[str] | None = None) -> list[dict]:
+    """Whitelisted deep checks the AI planner may choose from (ids are stable
+    for one code version: `<subsystem>:<index>`)."""
+    out: list[dict] = []
+    for sub in sorted(DEEP_BY_SUBSYSTEM):
+        for i, c in enumerate(DEEP_BY_SUBSYSTEM[sub]):
+            if exclude and c.cmd in exclude:
+                continue
+            out.append({"id": f"{sub}:{i}", "subsystem": sub, "why": c.why})
+    return out
+
+
+def deep_commands_by_ids(ids, exclude: set[str] | None = None
+                         ) -> tuple[list[CollectCmd], list[str]]:
+    """Resolve planner-chosen check ids to whitelisted commands.
+
+    Only ids present in the catalog resolve; anything else is reported as
+    unknown and dropped (the model can never invent a command)."""
+    mapping: dict[str, CollectCmd] = {}
+    for sub in sorted(DEEP_BY_SUBSYSTEM):
+        for i, c in enumerate(DEEP_BY_SUBSYSTEM[sub]):
+            mapping[f"{sub}:{i}"] = c
+    cmds: list[CollectCmd] = []
+    unknown: list[str] = []
+    for raw in ids or []:
+        cid = str(raw).strip()
+        chosen = mapping.get(cid)
+        if chosen is None:
+            unknown.append(cid)
+            continue
+        if exclude and chosen.cmd in exclude:
+            continue
+        if chosen not in cmds:
+            cmds.append(chosen)
+    return cmds, unknown
+
+
+def run_deep_commands(executor: Executor, cmds: list[CollectCmd]
+                      ) -> list[CollectedEvidence]:
+    """Run a planner-selected set of whitelisted checks under the usual caps."""
     return _run(executor, cmds[:DEEP_MAX_CMDS_PER_CONCERN],
                 DEEP_MAX_CMDS_PER_CONCERN * DEEP_MAX_CHARS_PER_CMD, skip_sudo=False)
 

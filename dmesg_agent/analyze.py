@@ -9,7 +9,12 @@ import time
 
 from .collectors.base import RawBundle
 from .llm import parse_json_response
-from .playbooks import run_deep
+from .playbooks import (
+    deep_check_catalog,
+    deep_commands_by_ids,
+    run_deep,
+    run_deep_commands,
+)
 from .prompts import build_messages, build_verdict_messages, feedback_message
 from .verify import Corpus, normalize
 
@@ -75,9 +80,10 @@ def _check_attribution(f: dict, i: int, errors: list[str]) -> None:
 
 def _check_known_issue_usage(result: dict, known_issue_ids: list | None,
                              errors: list[str]) -> None:
-    """Rule 8 needs teeth: when KB records were injected, the model must
-    account for every one — an unauditable usage claim (skipped, invented or
-    free-form) is the same gap severity/next_steps enforcement closed."""
+    """Usage entries, when present, must be auditable: no invented record ids,
+    duplicates, unknown `used` states or empty `why`. Omitted entries are
+    allowed (the report renders them as "not reported") so a trivial omission
+    does not trigger a full re-analysis."""
     usage = result.get("known_issue_usage")
     if known_issue_ids is None:
         return  # caller does not track injections; nothing to audit against
@@ -92,6 +98,8 @@ def _check_known_issue_usage(result: dict, known_issue_ids: list | None,
             errors.append("known_issue_usage was filled, but no known-issue records "
                           "were injected; never invent record ids or usage claims")
         return
+    if usage is None:
+        return  # omitted entirely: tolerated, the report says "not reported"
     if not isinstance(usage, list):
         errors.append("known_issue_usage must be an array with one entry per injected "
                       "known-issue record id (rule 8)")
@@ -122,10 +130,9 @@ def _check_known_issue_usage(result: dict, known_issue_ids: list | None,
         if not str(u.get("why", "")).strip():
             errors.append(f"known_issue_usage[{i}] needs a one-line why (how the record "
                           f"shaped — or did not shape — the diagnosis)")
-    missing = sorted(ids - seen)
-    if missing:
-        errors.append(f"known_issue_usage is missing the injected record id(s) "
-                      f"{missing}; every injected record needs exactly one entry")
+    # Omitting usage for an injected record is tolerated (the report prints
+    # "not reported"): it is bookkeeping, not a conclusion defect, and forcing
+    # a full re-analysis over it wastes the attempt and repeats the answer.
 
 
 def _tier_text(result: dict) -> str:
@@ -269,10 +276,72 @@ def _concern_text(c: dict) -> str:
                      "verification_question", "concern_arguments", "dismissal_arguments"))
 
 
+DEEP_PLAN_SYSTEM = """You are a senior Linux kernel diagnostician choosing targeted,
+read-only checks for ONE open issue.
+
+You see the issue itself (title, subsystem, signal, hypothesis, the question that
+must be answered) and a catalog of whitelisted diagnostic checks (id, subsystem,
+purpose). Choose ONLY the checks whose output can confirm or rule out THIS issue.
+Reason from what the issue actually is — do NOT pick a subsystem merely because a
+word appears in the issue text. Skip checks already collected. Pick at most 3.
+Return exactly one JSON object, no prose, no fences:
+{"checks": ["subsystem:index", ...], "why": "one-line rationale"}"""
+
+
+def plan_deep_checks(client, concern: dict, exclude: set[str],
+                     gap: str = "", quiet: bool = False):
+    """Ask the LLM to choose whitelisted diagnostic checks for one issue.
+
+    Returns (list[CollectCmd], why) on a valid plan, or None when the planner
+    is unavailable / returns no usable JSON (caller then falls back to the
+    deterministic subsystem routing). Unknown check ids are ignored.
+    """
+    catalog = deep_check_catalog(exclude)
+    if not catalog:
+        return [], ""
+    issue = {k: concern.get(k) for k in (
+        "title", "subsystem", "estimated_severity", "signal_reason",
+        "hypothesis", "verification_question", "concern_arguments",
+        "dismissal_arguments") if concern.get(k) is not None}
+    checks_text = "\n".join(
+        f"- {item['id']} [{item['subsystem']}] — {item['why']}" for item in catalog)
+    gap_block = (f"[Previous round verdict — what is still missing]\n{gap}\n\n"
+                 if gap else "")
+    user = (
+        f"[Issue under investigation]\n"
+        f"{json.dumps(issue, ensure_ascii=False, indent=2)}\n\n"
+        f"{gap_block}"
+        f"[Available whitelisted checks — choose only what is directly relevant]\n"
+        f"{checks_text}\n\n"
+        f'Return JSON: {{"checks": [...], "why": "..."}}')
+    try:
+        answer = client.chat([
+            {"role": "system", "content": DEEP_PLAN_SYSTEM},
+            {"role": "user", "content": user},
+        ])
+    except Exception as e:
+        if not quiet:
+            print(f"    AI check planner unavailable ({type(e).__name__}); "
+                  f"falling back to subsystem routing", file=sys.stderr, flush=True)
+        return None
+    obj = parse_json_response(answer)
+    if not isinstance(obj, dict) or not isinstance(obj.get("checks"), list):
+        return None
+    valid = {item["id"] for item in catalog}
+    chosen = [str(x) for x in obj["checks"] if str(x) in valid]
+    dropped = [str(x) for x in obj["checks"] if str(x) not in valid]
+    if dropped and not quiet:
+        print(f"    (AI check planner: ignored non-whitelisted id(s) "
+              f"{', '.join(dropped[:4])})", file=sys.stderr, flush=True)
+    cmds, _unknown = deep_commands_by_ids(chosen, exclude)
+    return cmds, str(obj.get("why", ""))
+
+
 def deep_dive(client, executor, result: dict, log_lines: list[str],
               bundle: RawBundle, max_concerns: int = 5,
               extra_corpus: list[str] | None = None, make_stream=None,
-              max_rounds: int = 2, quiet: bool = False) -> tuple[dict, list[str]]:
+              max_rounds: int = 2, quiet: bool = False,
+              planner=None) -> tuple[dict, list[str]]:
     """Returns (result, corpus). Per inconclusive concern: playbook collection
     (with sudo prompts) → verdict → if still inconclusive, a follow-up round
     routed by the model's stated gap → merged back into result.
@@ -295,15 +364,32 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
         used_rounds = 0
         for rnd in range(1, max_rounds + 1):
             text = _concern_text(c)
+            gap_reason = ""
             if verdict is not None:
                 # the previous verdict said what is missing; route the next
                 # round by that stated gap (still only picks whitelisted subs)
-                text += " " + str(verdict.get("reason", ""))
+                gap_reason = str(verdict.get("reason", ""))
+                text += " " + gap_reason
             if not quiet:
                 title = " ".join(str(c.get("title", "")).split())[:60]
                 print(f"    collecting for open question: {title} (round {rnd})",
                       file=sys.stderr, flush=True)
-            evidences = run_deep(executor, text, exclude=seen_cmds)
+            evidences = None
+            if planner is not None:
+                planned = planner(c, seen_cmds, gap_reason)
+                if planned is not None:
+                    cmds, why = planned if isinstance(planned, tuple) else (planned, "")
+                    evidences = run_deep_commands(executor, cmds)
+                    if not quiet:
+                        picks = ", ".join(f"{x.cmd.split()[0]}…" for x in cmds[:3]) or "none"
+                        print(f"    AI selected {len(cmds)} check(s) for: {title} "
+                              f"[{picks}]" + (f" — {why[:120]}" if why else ""),
+                              file=sys.stderr, flush=True)
+            if evidences is None:
+                evidences = run_deep(
+                    executor, text, exclude=seen_cmds,
+                    # deterministic fallback when no planner is available
+                    preferred=(c.get("subsystem") if rnd == 1 else None))
             if not quiet:
                 print(f"    collected {len(evidences)} command(s) for: {title}",
                       file=sys.stderr, flush=True)
@@ -313,7 +399,9 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
             seen_cmds |= {e.cmd for e in evidences}
             collected_all.extend(evidences)
             for ev in evidences:
-                corpus.extend(ev.output.splitlines())
+                # placeholder lines for empty/skipped commands are not evidence
+                if ev.status == "ok" and ev.output:
+                    corpus.extend(ev.output.splitlines())
             msgs = build_verdict_messages(c, collected_all, bundle)
             verdict, answer, errors = None, "", []
             for attempt in range(2):
@@ -355,6 +443,17 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
                               "collected": [e.as_dict() for e in collected_all]}
             continue
 
+        notes = verdict.get("command_notes")
+        clean_notes = []
+        if isinstance(notes, list):
+            for n in notes:
+                if isinstance(n, dict) and str(n.get("cmd", "")).strip():
+                    clean_notes.append({
+                        "cmd": str(n.get("cmd", "")),
+                        "status": str(n.get("status", "inconclusive")),
+                        "finding": str(n.get("finding", ""))[:400],
+                    })
+        verdict["command_notes"] = clean_notes
         verdict["collected"] = [e.as_dict() for e in collected_all]
         if rounds_log:
             verdict["rounds"] = rounds_log

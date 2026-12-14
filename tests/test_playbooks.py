@@ -136,3 +136,12 @@ def test_serial_executor_stays_serial():
                budget=1000, skip_sudo=False)
     assert len(evs) == 3
     assert ex.runs == [("c0", False), ("c1", False), ("c2", False)]
+
+
+def test_subsystems_from_text_word_boundaries_prevent_cross_routing():
+    text = ("The ethtool output for enp4s0 returned no counters; the link is Full Duplex "
+            "and the socket receive ring buffer is mentioned in the reason")
+    subs = subsystems_from_text(text)
+    assert "network" in subs
+    assert "disk-space" not in subs   # "Full" must not match disk-space
+    assert "gpu" not in subs          # "ring buffer" must not match gpu

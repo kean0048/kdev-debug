@@ -106,7 +106,7 @@ class LLMConfig:
     models_path: str = "/v1/models"
     max_tokens_field: str = "max_tokens"
     timeout: int = 600
-    temperature: float = 0.1
+    temperature: float = 0.0
     max_tokens: int = 32768
     base_url_source: str = "built-in default"
     key_source: str = "none"

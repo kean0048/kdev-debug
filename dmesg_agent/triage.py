@@ -87,6 +87,11 @@ GENERIC_LEVEL = re.compile(r"\b(err|error|fail|failed|failure|fault|crit|alert|e
 # model to invent a finding or a dismissal for it.
 SUPPRESS: dict[str, re.Pattern] = {
     "warning": re.compile(r"i8042: Warning: Keylock active", re.IGNORECASE),
+    # journald's standard "journal file was not closed cleanly" recovery line
+    # contains the word "corrupted" but is not an application crash; treating
+    # it as one forced a false triage signal and a guaranteed retry.
+    "app-crash": re.compile(r"systemd-journald.*\.journal corrupted or uncleanly shut down",
+                            re.IGNORECASE),
 }
 
 
@@ -139,7 +144,7 @@ COVERAGE_SIGNALS: dict[str, tuple[str, ...]] = {
     "page-alloc": ("allocation failure", "page alloc", "memory"),
     "workqueue": ("workqueue",),
     "systemd-failed": ("systemd", "service", "unit", "failed to start"),
-    "app-crash": ("core dump", "crash", "assert", "application"),
+    "app-crash": ("core dump", "crash", "assert", "application", "corrupt", "abort"),
     "disk-space": ("no space", "enospc", "disk space", "filesystem full"),
 }
 

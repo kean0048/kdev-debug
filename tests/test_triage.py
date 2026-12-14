@@ -72,3 +72,11 @@ def test_over_budget_keeps_all_segments_trimmed():
     assert "lines omitted" in text
     assert "CPU#499" in text  # tail preserved
     assert "CPU#0 " in text   # head preserved
+
+
+def test_journald_corrupted_message_is_not_an_app_crash_signal():
+    from dmesg_agent.triage import match_names
+    line = ("[Mon Dec  7 20:55:08 2026] systemd-journald[543]: File "
+            "/var/log/journal/x/system.journal corrupted or uncleanly shut down, "
+            "renaming and replacing.")
+    assert "app-crash" not in match_names(line)
