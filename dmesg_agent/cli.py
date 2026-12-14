@@ -5,8 +5,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 from . import __version__
@@ -140,6 +142,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kmatch-threshold", type=float, default=DEFAULT_FUZZY, metavar="F",
                    help=f"similarity threshold for similar-case recall (default {DEFAULT_FUZZY})")
     p.add_argument("--max-tokens", type=int, help="model output ceiling (default 32768)")
+    p.add_argument("--quiet", action="store_true",
+                   help="silent analysis: suppress stage/stream progress and print "
+                        "only the final report (default shows live, meaningful progress)")
     p.add_argument("--no-thinking", action="store_true",
                    help="disable the model's reasoning mode on endpoints that support it "
                         "(shorthand for extra_body "
@@ -401,62 +406,139 @@ def _check_main(argv: list[str] | None = None, client: Client | None = None) -> 
 
 
 class _Log:
-    def __init__(self, verbose: bool):
+    """Stage progress on stderr — always on unless --quiet: each pipeline stage
+    reports what it did so the user can follow (and sanity-check) the analysis
+    live."""
+    def __init__(self, verbose: bool, quiet: bool = False):
         self.verbose = verbose
+        self.quiet = quiet
 
     def __call__(self, stage: str, msg: str) -> None:
-        if self.verbose:
-            print(f"{stage} {msg}", file=sys.stderr)
+        if self.quiet:
+            return
+        color = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
+        tag = f"\x1b[1;36m{stage}\x1b[0m" if color else stage
+        print(f"  {tag} {msg}", file=sys.stderr, flush=True)
+
+
+_STREAM_KV_RE = re.compile(
+    r'"(summary|title|severity|root_cause_hypothesis|updated_root_cause|'
+    r'hypothesis|verdict|reason)":\s*"((?:[^"\\]|\\.)*)"')
+
+
+def _clip_progress(text: str, limit: int = 140) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 class _Streamer:
-    """Quiet live progress on stderr: reasoning and answer size ticks only.
+    """Meaningful live progress on stderr, parsed from the JSON stream.
 
-    The model's answer is JSON that the report renderer turns into the
-    verdict-first output; echoing the raw stream to the terminal is a wall of
-    compressed JSON (useless and ugly). Keep the terminal clean — show compact
-    progress lines, and the answer itself goes to the report/archive.
+    The answer is JSON rendered into the report; echoing it raw is noise, and
+    bare character counts are useless. Instead, completed JSON fields are
+    surfaced as they arrive: the summary, each finding's severity + title,
+    its root-cause hypothesis, and deep-verification verdicts/reasons — so the
+    user can follow and judge the analysis while it is still running.
     """
     TICK = 4000
 
-    def __init__(self, label: str):
+    def __init__(self, label: str, quiet: bool = False):
         self.label = label
+        self.quiet = quiet
         self.reason_chars = 0
         self.content_chars = 0
-        self._next_tick = self.TICK
+        self.content = ""
+        self._scan_pos = 0
+        self._pending_title = ""
+        self._pending_verdict = ""
+        self._summary_done = False
         self._done = False
-        print(f"  ▶ {label}", file=sys.stderr, flush=True)
+        self._t0 = time.monotonic()
+        if not quiet:
+            print(f"  ▶ {label}", file=sys.stderr, flush=True)
+
+    def _emit(self, text: str) -> None:
+        if not self.quiet:
+            print(f"    {text}", file=sys.stderr, flush=True)
+
+    def _handle_kv(self, key: str, raw_value: str) -> None:
+        try:
+            value = json.loads(f'"{raw_value}"')
+        except (ValueError, TypeError):
+            value = raw_value
+        if not isinstance(value, str) or not value.strip():
+            return
+        if key == "summary":
+            if not self._summary_done:
+                self._summary_done = True
+                self._emit(f"summary: {_clip_progress(value)}")
+        elif key == "title":
+            if self._pending_title:
+                self._emit(f"• {_clip_progress(self._pending_title, 100)}")
+            self._pending_title = value
+        elif key == "severity":
+            sev = value.lower()
+            if self._pending_title:
+                self._emit(f"• [{sev}] {_clip_progress(self._pending_title, 100)}")
+                self._pending_title = ""
+            else:
+                self._emit(f"• severity: {sev}")
+        elif key in ("root_cause_hypothesis", "updated_root_cause"):
+            self._emit(f"  ↳ root cause: {_clip_progress(value)}")
+        elif key == "hypothesis":
+            if self._pending_title:
+                self._emit(f"• {_clip_progress(self._pending_title, 100)}")
+                self._pending_title = ""
+            self._emit(f"  ↳ hypothesis: {_clip_progress(value)}")
+        elif key == "verdict":
+            self._pending_verdict = value
+        elif key == "reason":
+            if self._pending_verdict:
+                self._emit(f"verdict: {self._pending_verdict} — {_clip_progress(value)}")
+                self._pending_verdict = ""
+            else:
+                self._emit(f"reason: {_clip_progress(value)}")
 
     def cb(self, part: tuple[str, str]) -> None:
+        if self.quiet:
+            return
         kind, txt = part
         if kind == "reasoning":
             before = self.reason_chars // self.TICK
             self.reason_chars += len(txt)
             if self.reason_chars // self.TICK != before:
-                print(f"    … thinking ({self.reason_chars:,} chars)",
-                      file=sys.stderr, flush=True)
+                self._emit(f"… thinking ({self.reason_chars:,} chars)")
         elif kind == "content":
             self.content_chars += len(txt)
-            if self.content_chars >= self._next_tick:
-                while self.content_chars >= self._next_tick:
-                    self._next_tick += self.TICK
-                print(f"    … answer ({self.content_chars:,} chars)",
-                      file=sys.stderr, flush=True)
+            self.content += txt
+            for m in _STREAM_KV_RE.finditer(self.content):
+                if m.end() <= self._scan_pos:
+                    continue
+                self._scan_pos = m.end()
+                self._handle_kv(m.group(1), m.group(2))
 
     def finish(self) -> None:
+        if self.quiet:
+            return
+        if self._pending_title:
+            self._emit(f"• {_clip_progress(self._pending_title, 100)}")
+            self._pending_title = ""
+        if self._pending_verdict:
+            self._emit(f"verdict: {self._pending_verdict}")
+            self._pending_verdict = ""
         if self.content_chars and not self._done:
             self._done = True
-            print(f"    ✓ answer ready ({self.content_chars:,} chars)",
-                  file=sys.stderr, flush=True)
+            took = time.monotonic() - self._t0
+            self._emit(f"✓ answer ready ({self.content_chars:,} chars in {took:.1f}s)")
 
 
-def _make_stream_factory():
+def _make_stream_factory(quiet: bool = False):
     current: list[_Streamer | None] = [None]
 
     def make(label: str):
         if current[0] is not None:
             current[0].finish()
-        current[0] = _Streamer(label)
+        current[0] = _Streamer(label, quiet=quiet)
         return current[0].cb
 
     def finish() -> None:
@@ -658,7 +740,7 @@ def _run_cli(argv: list[str] | None = None) -> int:
             return 2
         args.file = args.input
     registry = plugin_framework.load_plugins()
-    log = _Log(args.verbose)
+    log = _Log(args.verbose, quiet=args.quiet)
     resolver = PassResolver(args.askpass)
     ctx = RunContext(args=args, argv=argv, resolver=resolver, log=log)
 
@@ -710,6 +792,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
 
     bundle = ctx.bundle
     ctx.lines = bundle.dmesg_text.splitlines()
+    log("[1/5]", f"collected {len(ctx.lines)} log lines · kernel "
+                 f"{bundle.kernel_version} · distro {bundle.distro}")
 
     # [2/5] triage prefilter (core)
     if args.no_triage:
@@ -722,7 +806,11 @@ def _run_cli(argv: list[str] | None = None) -> int:
         print("error: log is empty or no suspicious segments were selected "
               "(pass --no-triage to analyze the full log)", file=sys.stderr)
         return 2
-    log("[2/5]", f"prefilter: {len(ctx.blocks)} segments / {len(ctx.lines)} lines")
+    sig_names = sorted({name for block in ctx.blocks for name in block.names})
+    log("[2/5]", f"prefilter: {len(ctx.blocks)} suspicious segment(s) / "
+                 f"{len(ctx.lines)} lines · signals: "
+                 f"{', '.join(sig_names[:8]) or 'none'}"
+                 + (f" (+{len(sig_names) - 8} more)" if len(sig_names) > 8 else ""))
     # Signals triage selected must be addressed by the analysis; validated
     # mechanically and fed back as a targeted retry when one is skipped.
     required_signals = None
@@ -777,11 +865,12 @@ def _run_cli(argv: list[str] | None = None) -> int:
     ctx.cfg = cfg
     ctx.run_uuid = new_run_uuid()
     ctx.client = RecordingClient(Client(cfg))
-    ctx.make_stream = _make_stream_factory()
+    ctx.make_stream = _make_stream_factory(quiet=args.quiet)
 
     # [4/5] three-tier analysis; [5/5] optional deep verification plugin
     try:
-        log("[4/5]", f"LLM three-tier analysis ({cfg.base_url})")
+        log("[4/5]", f"LLM three-tier analysis via {cfg.model or 'auto-discover'} "
+                     f"@ {cfg.base_url}")
         ctx.corpus = ctx.lines + ctx.scan_lines
         ctx.result, ctx.answer = run_analysis(
             ctx.client, bundle, ctx.blocks_text, ctx.prefetch_text, ctx.corpus,
@@ -793,7 +882,9 @@ def _run_cli(argv: list[str] | None = None) -> int:
                              if isinstance(m, dict) and m.get("id") is not None],
             memory_text=ctx.memory_text,
             matrix_text=ctx.matrix_text,
-            required_signals=required_signals)
+            changes_text=ctx.changes_text,
+            required_signals=required_signals,
+            quiet=args.quiet)
         if ctx.known_cases and ctx.result is not None \
                 and ctx.result.get("inconclusive_concerns"):
             ids = ", ".join(f"#{kc['case_id']}" for kc in ctx.known_cases)

@@ -55,16 +55,34 @@ def test_no_thinking_flag_parses_and_merges_into_extra_body():
     assert cfg.extra_body["top_k"] == 20  # other endpoint knobs survive
 
 
-def test_streamer_does_not_echo_raw_model_answer(capsys):
+def test_streamer_shows_meaningful_fields_not_raw_json(capsys):
+    import json
+
     from dmesg_agent.cli import _Streamer
     s = _Streamer("analysis attempt 1")
-    raw = '{"summary":"' + "x" * 5000 + '","findings":[]}'
-    for i in range(0, len(raw), 37):
-        s.cb(("content", raw[i:i + 37]))
+    raw = json.dumps({
+        "summary": "The disk is failing now.",
+        "findings": [{"title": "sda link failure", "severity": "high",
+                      "root_cause_hypothesis": "bad SATA cable"}],
+    })
+    for i in range(0, len(raw), 17):
+        s.cb(("content", raw[i:i + 17]))
     s.cb(("reasoning", "r" * 4500))
     s.finish()
     err = capsys.readouterr().err
-    assert '"summary"' not in err          # no raw JSON wall
-    assert "x" * 100 not in err
-    assert "answer ready" in err and "5," in err
+    assert '"summary"' not in err and '"findings"' not in err  # no raw JSON wall
+    assert "summary: The disk is failing now." in err
+    assert "• [high] sda link failure" in err
+    assert "root cause: bad SATA cable" in err
     assert "thinking (4,500 chars)" in err
+    assert "answer ready" in err
+
+
+def test_streamer_quiet_and_flag(capsys):
+    from dmesg_agent.cli import _Streamer, build_parser
+    s = _Streamer("analysis attempt 1", quiet=True)
+    s.cb(("content", '{"summary":"x","findings":[]}'))
+    s.finish()
+    assert capsys.readouterr().err == ""
+    assert build_parser().parse_args(["dmesg.log"]).quiet is False
+    assert build_parser().parse_args(["dmesg.log", "--quiet"]).quiet is True

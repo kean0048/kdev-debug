@@ -12,6 +12,22 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   and `--color auto` stays the default so a terminal report is colored without
   any flag. Provider and base URL come from the saved config file
   (`dmesg-agent config set base_url ...`) — no per-run `--provider/--base-url`.
+- **Live, meaningful stage progress (with `--quiet` to silence it).** Every
+  pipeline stage now prints what it did on stderr by default (`[1/5]` source /
+  counts, `[2/5]` triage segments + signals, `[3/5]` collection items,
+  `[4/5]` known-issue matches and model target, `[5/5]` deep verification
+  outcome). The streamer surfaces completed JSON fields as they arrive —
+  summary, each finding's `[severity] title`, root-cause hypothesis, verdicts
+  — and validation retries state why. `--quiet` suppresses all analysis
+  progress and prints only the final report.
+- **Per-issue report structure.** Each confirmed issue now reads in a fixed
+  order: level/severity → how it was found (verbatim evidence table) →
+  analysis (root-cause hypothesis, attribution, causal chain) → conclusion
+  (impact judgment + next actions) → additional evidence (the commands
+  collected for that issue, with purpose and output). Deep-collection output
+  is attached to its issue instead of a global appendix, the duplicated
+  system-change block is gone, and LLM responses are decoded as UTF-8 so
+  em dashes and non-ASCII text no longer arrive mojibaked.
 - **Clean terminal output with semantic colors.** The live model stream no
   longer echoes the raw JSON answer to stderr (it is rendered into the report);
   the terminal shows only compact progress lines (`▶`, `… thinking`, `✓ answer

@@ -4,6 +4,8 @@ inconclusive concerns → verdict re-verification."""
 from __future__ import annotations
 
 import json
+import sys
+import time
 
 from .collectors.base import RawBundle
 from .llm import parse_json_response
@@ -206,7 +208,9 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
                  known_issue_ids: list | None = None,
                  memory_text: str = "",
                  matrix_text: str = "",
-                 required_signals: dict[str, tuple[str, ...]] | None = None
+                 changes_text: str = "",
+                 required_signals: dict[str, tuple[str, ...]] | None = None,
+                 quiet: bool = False,
                  ) -> tuple[dict | None, str]:
     """First-pass analysis; on validation failure, feed the exact error list back
     for one retry (sashiko feedback-retry). log_lines doubles as the evidence
@@ -216,20 +220,41 @@ def run_analysis(client, bundle: RawBundle, blocks_text: str, prefetch_text: str
                           history_text=history_text, facts_text=facts_text,
                           issue_text=issue_text,
                           known_issues_text=known_issues_text,
-                          memory_text=memory_text, matrix_text=matrix_text)
+                          memory_text=memory_text, matrix_text=matrix_text,
+                          changes_text=changes_text)
+    if not quiet:
+        user_chars = sum(len(str(m.get("content", ""))) for m in msgs[1:])
+        print(f"    request: {user_chars:,} chars total "
+              f"({len(blocks_text):,} chars of suspicious log segments + "
+              f"collected context) → three-tier routing: findings / open questions / dismissed",
+              file=sys.stderr, flush=True)
     result, answer = None, ""
     errors: list[str] = ["output is not a valid JSON object"]
     for attempt in range(retries + 1):
-        cb = make_stream(f"analysis attempt {attempt + 1}") if make_stream else None
+        cb = (make_stream(f"three-tier analysis pass {attempt + 1}/{retries + 1}")
+              if make_stream else None)
+        started = time.monotonic()
         answer = client.chat(msgs, stream_cb=cb)
+        elapsed = time.monotonic() - started
         result = parse_json_response(answer)
         errors = (validate_analysis(result, log_lines, required_signals,
                                     known_issue_ids)
                   if result is not None
                   else ["output is not a valid JSON object"])
         if not errors:
+            if not quiet and isinstance(result, dict):
+                print(f"    ✓ pass {attempt + 1} validated in {elapsed:.1f}s: "
+                      f"{len(result.get('findings') or [])} finding(s), "
+                      f"{len(result.get('inconclusive_concerns') or [])} open question(s), "
+                      f"{len(result.get('dismissed_concerns') or [])} dismissed",
+                      file=sys.stderr, flush=True)
             return result, answer
         if attempt < retries:
+            if not quiet:
+                reason = "; ".join(str(e) for e in errors[:3])
+                print(f"    ✗ pass {attempt + 1} rejected ({elapsed:.1f}s) — "
+                      f"validation failed: {reason[:220]} → retrying with feedback",
+                      file=sys.stderr, flush=True)
             msgs += feedback_message(errors, answer)
     # the retry budget is exhausted and the answer still breaks the contract:
     # say so on the result instead of returning it as if it had passed
@@ -247,7 +272,7 @@ def _concern_text(c: dict) -> str:
 def deep_dive(client, executor, result: dict, log_lines: list[str],
               bundle: RawBundle, max_concerns: int = 5,
               extra_corpus: list[str] | None = None, make_stream=None,
-              max_rounds: int = 2) -> tuple[dict, list[str]]:
+              max_rounds: int = 2, quiet: bool = False) -> tuple[dict, list[str]]:
     """Returns (result, corpus). Per inconclusive concern: playbook collection
     (with sudo prompts) → verdict → if still inconclusive, a follow-up round
     routed by the model's stated gap → merged back into result.
@@ -274,7 +299,14 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
                 # the previous verdict said what is missing; route the next
                 # round by that stated gap (still only picks whitelisted subs)
                 text += " " + str(verdict.get("reason", ""))
+            if not quiet:
+                title = " ".join(str(c.get("title", "")).split())[:60]
+                print(f"    collecting for open question: {title} (round {rnd})",
+                      file=sys.stderr, flush=True)
             evidences = run_deep(executor, text, exclude=seen_cmds)
+            if not quiet:
+                print(f"    collected {len(evidences)} command(s) for: {title}",
+                      file=sys.stderr, flush=True)
             if rnd > 1 and not evidences:
                 break
             used_rounds = rnd
@@ -293,6 +325,10 @@ def deep_dive(client, executor, result: dict, log_lines: list[str],
                 if not errors:
                     break
                 if attempt == 0:
+                    if not quiet:
+                        reason = "; ".join(str(e) for e in errors[:2])
+                        print(f"    ✗ verdict rejected — validation failed: "
+                              f"{reason[:200]} → retrying", file=sys.stderr, flush=True)
                     msgs += feedback_message(errors, answer)
             rounds_log.append({
                 "round": rnd,

@@ -22,5 +22,10 @@ def deep(ctx) -> None:
     ctx.result, ctx.corpus = deep_dive(
         ctx.client, ctx.executor, ctx.result, ctx.lines, ctx.bundle,
         max_concerns=ctx.args.max_verify, extra_corpus=ctx.scan_lines,
-        make_stream=ctx.make_stream, max_rounds=ctx.args.deep_rounds)
+        make_stream=ctx.make_stream, max_rounds=ctx.args.deep_rounds,
+        quiet=getattr(ctx.args, "quiet", False))
     ctx.deep_used = True
+    dd = ctx.result.get("deep_dive_summary") or {}
+    ctx.log("[5/5]", f"deep verification: confirmed {dd.get('confirmed', 0)}, "
+                     f"dismissed {dd.get('dismissed', 0)}, still open "
+                     f"{dd.get('inconclusive', 0)}, failed {dd.get('skipped', 0)}")
