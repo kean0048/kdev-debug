@@ -285,3 +285,16 @@ def test_ansi_highlights_conclusion_and_derivation_labels():
     assert "\x1b[1;31m### 1. 🔴 critical | SATA link failure" in out  # whole headline
     assert "\x1b[32m- **Evidence basis" in out          # evidence basis label
     assert "\x1b[1;35m- **Analysis (" in out            # analysis label
+
+
+def test_finding_sections_follow_level_evidence_analysis_conclusion_order():
+    f = _finding("disk failing", "high", ["replace cable"])
+    f["severity_explanation"] = "device is failing now"
+    r = _result(f)
+    report = render(r, RawBundle(dmesg_text=""), VerifySummary(total=1, passed=1),
+                    [Block(1, 1, ["x"])])
+    idx = [report.index(m) for m in (
+        "### 1.", "**Level:**", "**How it was found", "**Analysis (",
+        "**Conclusion (", "How to fix")]
+    assert idx == sorted(idx)
+    assert "Severity rationale" not in report.split("**Conclusion")[0]

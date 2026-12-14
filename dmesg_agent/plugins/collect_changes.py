@@ -22,8 +22,3 @@ def system_changes(ctx) -> None:
     ctx.log("[3/5]", f"system-change correlation: {ok_count} item(s)"
             + (f" around {first_ts:%Y-%m-%d %H:%M}" if first_ts else
                " (no absolute timestamps in the log)"))
-    if ctx.changes_text:
-        ctx.prefetch_text = (
-            ctx.prefetch_text
-            + "\n\n[System changes around the first fault — whitelisted evidence]\n"
-            + ctx.changes_text).strip()

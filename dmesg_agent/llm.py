@@ -161,6 +161,10 @@ class Client:
         resp = self._session.post(url, json=payload, timeout=self.cfg.timeout,
                                   stream=stream_cb is not None)
         resp.raise_for_status()
+        # SSE / JSON bodies are UTF-8; requests guesses ISO-8859-1 for a
+        # text/* Content-Type without a charset, which mangles em dashes and
+        # other non-ASCII text in the model's answer.
+        resp.encoding = "utf-8"
         if stream_cb is None:
             choice = resp.json()["choices"][0]
             self.last_finish_reason = choice.get("finish_reason")
@@ -205,6 +209,7 @@ class Client:
         resp = self._session.post(url, json=payload, timeout=self.cfg.timeout,
                                   stream=stream_cb is not None)
         resp.raise_for_status()
+        resp.encoding = "utf-8"
         if stream_cb is None:
             return self._anthropic_text(resp.json())
         parts: list[str] = []

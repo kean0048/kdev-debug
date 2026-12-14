@@ -287,9 +287,11 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
         for i, f in enumerate(findings, 1):
             if not isinstance(f, dict):
                 continue
-            sev = SEVERITY.get(str(f.get("severity", "")).lower(), str(f.get("severity", "?")))
+            sev_key = str(f.get("severity", "")).lower()
+            sev = SEVERITY.get(sev_key, str(f.get("severity", "?")))
             tag = " 🔍 confirmed by deep verification" if f.get("deep_confirmed") else ""
             out.append(f"### {i}. {sev} | {f.get('title', 'Untitled issue')}{tag}")
+            out.append(f"- **Level:** {sev}")
             out.append(f"- Subsystem: {f.get('subsystem', '?')}")
             if f.get("evidence_verified") is False:
                 out.append("- ⚠ **None of the evidence could be verified against the original log — treat this conclusion with suspicion**")
@@ -310,21 +312,31 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
                            f"{case.get('occurrences', '?')} occurrence(s){suffix})")
             evs = [e for e in (f.get("evidence") or []) if isinstance(e, dict)]
             ok = sum(1 for e in evs if e.get("verified"))
-            out.append(f"- **Evidence basis ({ok}/{len(evs)} verbatim quote(s) verified):**")
+            # 1) how it was found / proof: verified log evidence
+            out.append(f"- **How it was found — evidence basis ({ok}/{len(evs)} verbatim quote(s) verified):**")
             out.extend(_evidence_table(evs))
+            # 2) analysis: how the conclusion was derived
             out.append("- **Analysis (how this conclusion was derived):**")
             out.append(f"- Root-cause hypothesis: {f.get('root_cause_hypothesis', '(none)')}")
-            if f.get("severity_explanation"):
-                out.append(f"- Severity rationale: {f['severity_explanation']}")
             if f.get("attribution"):
                 out.append(f"- 🧭 Component attribution: {f['attribution']}")
             if f.get("causal_chain"):
                 out.append(f"- Causal chain: {f['causal_chain']}")
+            # 3) conclusion: level + impact judgment + actions
+            impact = f.get("severity_explanation") or ""
+            conclusion = f"**Conclusion ({sev}):** {f.get('title', '')}"
+            if impact:
+                conclusion += f" — {impact}"
+            out.append(f"- {conclusion}")
             steps = f.get("next_steps") or []
             if steps:
                 out.append("- How to fix / next actions:")
                 for s in steps:
                     out.append(f"  - {s}")
+            # 4) additional evidence collected specifically for this issue
+            collected = (f.get("deep_dive") or {}).get("collected") or []
+            if collected:
+                out.extend(_collected_block(collected, "this issue"))
             out.append("")
     else:
         out.append("## No confirmed issues\n")
@@ -335,23 +347,28 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
         for i, c in enumerate(inconclusives, 1):
             est = SEVERITY.get(str(c.get("estimated_severity", "")).lower(), str(c.get("estimated_severity", "?")))
             out.append(f"### {i}. {est}? | {c.get('title', '')}")
+            out.append(f"- **Level (if confirmed):** {est}")
             if c.get("unverified"):
                 out.append(f"- ⚠ **Not a conclusion: this was a {c['unverified']} whose evidence "
                            "could not be verified against the data.**")
             out.append(f"- Subsystem: {c.get('subsystem', '?')}")
-            out.append(f"- Signal: {c.get('signal_reason', '(none)')}")
-            out.append(f"- Hypothesis: {c.get('hypothesis', '(none)')}")
-            out.append(f"- Needed for a verdict: {c.get('verification_question', '(the model did not say)')}")
             cevs = [e for e in (c.get("evidence") or []) if isinstance(e, dict)]
             cok = sum(1 for e in cevs if e.get("verified"))
-            out.append(f"- **Evidence basis ({cok}/{len(cevs)} verbatim quote(s) verified):**")
+            out.append(f"- **How it was found — evidence basis ({cok}/{len(cevs)} verbatim quote(s) verified):**")
+            out.append(f"- Signal: {c.get('signal_reason', '(none)')}")
             out.extend(_evidence_table(cevs))
+            out.append("- **Analysis (still open):**")
+            out.append(f"- Hypothesis: {c.get('hypothesis', '(none)')}")
+            out.append(f"- Needed for a verdict: {c.get('verification_question', '(the model did not say)')}")
             ddv = c.get("deep_dive") or {}
             if ddv:
                 v = ddv.get("verdict", "failed")
                 icon = {"confirmed": "🔍→confirmed", "dismissed": "🔍→dismissed",
                         "inconclusive": "🔍→still inconclusive"}.get(v, "🔍→failed")
                 out.append(f"- Deep verification: {icon} — {ddv.get('reason', '')}")
+            collected = ddv.get("collected") or []
+            if collected:
+                out.extend(_collected_block(collected, "this open question"))
             out.append("")
 
     dismissed = [d for d in (result.get("dismissed_concerns") or []) if isinstance(d, dict)]
@@ -363,6 +380,9 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
             tag = "(dismissed by deep verification)" if d.get("deep_dismissed") else ""
             out.append(f"- {mark} {d.get('title', '')}{tag}: {d.get('why_not_a_problem', '')}"
                        f"\n  - Counter-evidence: `{_esc(d.get('counter_evidence_quote', ''))[:120]}`")
+            collected = (d.get("deep_dive") or {}).get("collected") or []
+            if collected:
+                out.extend(_collected_block(collected, "this dismissed signal"))
         for n in non_issues:
             out.append(f"- {n}")
         out.append("")
@@ -418,8 +438,6 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
                        f"{bundle.kernel_version}; function bodies may be offset.\n")
         out.append(source_text)
         out.append("")
-
-    _deep_appendix(out, result)
 
     out.append("---")
     out.append(_footer())
@@ -623,11 +641,21 @@ def apply_ansi(text: str) -> str:
         if line.startswith(("- ⚠ ", "> ⚠")):
             out.append(f"{_CAUTION}{line}{_RESET}")
             continue
-        if line.startswith("- **Evidence basis"):
+        if line.startswith(("- **Evidence basis", "- **How it was found")):
             out.append(f"{_EVIDENCE}{line}{_RESET}")
+            continue
+        if line.startswith("- **Conclusion"):
+            out.append(f"{_CONCLUSION}{line}{_RESET}")
             continue
         if line.startswith("- **Analysis ("):
             out.append(f"{_ANALYSIS}{line}{_RESET}")
+            continue
+        if line.startswith(("- **Additional evidence", "- **Level")):
+            if line.startswith("- **Level"):
+                code = next((c for k, c in _SEVERITY_LINES if k in line), _CONCLUSION)
+            else:
+                code = _CMD
+            out.append(f"{code}{line}{_RESET}")
             continue
         m = _ANALYSIS_LABEL_RE.match(line)
         if m:
@@ -738,6 +766,25 @@ def _memory_appendix(out: list[str], result: dict) -> None:
                    f"{float(m.get('confidence', 0)):.2f} | "
                    f"{_esc(_short(m.get('match', ''), 80))} |")
     out.append("")
+
+
+def _collected_block(collected: list, subject: str) -> list[str]:
+    """Commands run for one issue, with purpose and output (markdown lines)."""
+    out = ["- **Additional evidence (commands collected for %s):**" % subject]
+    for ev in collected:
+        status = {"ok": "✅", "skipped": "⏭", "empty": "∅"}.get(ev.get("status", "ok"), "•")
+        out.append(f"\n{status} `$ {ev.get('cmd', '')}`")
+        if ev.get("why"):
+            out.append(f"- Purpose: {ev.get('why', '')}")
+        if ev.get("output"):
+            body = ev["output"]
+            if not body.startswith("("):
+                body = "\n".join(body.splitlines()[:15])
+            out.append("```text")
+            out.append(body)
+            out.append("```")
+    out.append("")
+    return out
 
 
 def _deep_appendix(out: list[str], result: dict) -> None:
