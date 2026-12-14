@@ -200,7 +200,7 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
            deep_used: bool = False, source_text: str = "", srcmap_version: str = "",
            scan_used: bool = False, scan_text: str = "",
            changes_text: str = "", matrix_text: str = "",
-           prefetch_text: str = "") -> str:
+           prefetch_text: str = "", show_context: bool = True) -> str:
     verdict = build_verdict(result, summary)
     out: list[str] = ["# dmesg AI diagnosis report", "", "```text",
                       render_verdict_box(verdict), "```", ""]
@@ -408,19 +408,26 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
     _known_issues_appendix(out, result)
     _memory_appendix(out, result)
 
-    if changes_text:
+    if not show_context and (changes_text or scan_text or prefetch_text):
+        out.append("## Appendix: system context (hidden in concise mode)\n")
+        out.append("> System-wide collected data (system changes, cross-boot/proactive "
+                   "scan, prefetched state) is omitted; run with `--verbose` to include "
+                   "the commands and their output. Per-issue collected evidence stays "
+                   "inline under each issue.\n")
+        out.append("")
+    if show_context and changes_text:
         out.append("## Appendix: system changes around the fault\n")
         out.append("> Rebooting, installing a kernel/package, suspending or remounting right "
                    "before the first fault is a causal signal — compare the timestamps.\n")
         out.append(changes_text)
         out.append("")
 
-    if scan_text:
+    if show_context and scan_text:
         out.append("## Appendix: proactive system scan / forensics data\n")
         out.append(scan_text)
         out.append("")
 
-    if prefetch_text:
+    if show_context and prefetch_text:
         out.append("## Appendix: prefetched system state\n")
         out.append("> Whitelisted commands run deterministically before the LLM "
                    "analysis; their output joins the evidence corpus.\n")

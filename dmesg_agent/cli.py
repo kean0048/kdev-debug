@@ -156,7 +156,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model", help="model name (default: auto-discover)")
     p.add_argument("--base-url", help="endpoint base URL (overrides the provider preset)")
     p.add_argument("--api-key", help="API key (or use the provider's env var)")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="include the full system-wide context appendices "
+                        "(system changes / cross-boot scan / prefetched commands "
+                        "and their output); hidden by default")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return p
 
@@ -763,7 +766,8 @@ def _render_markdown(ctx: RunContext) -> str:
                   srcmap_version=ctx.srcmap_version, scan_used=bool(ctx.scan_text),
                   scan_text=ctx.scan_text, changes_text=ctx.changes_text,
                   matrix_text=ctx.matrix_text,
-                  prefetch_text=ctx.prefetch_text)
+                  prefetch_text=ctx.prefetch_text,
+                  show_context=bool(getattr(ctx.args, "verbose", False)))
 
 
 def _plugin_name(fn) -> str:

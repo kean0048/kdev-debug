@@ -298,3 +298,22 @@ def test_finding_sections_follow_level_evidence_analysis_conclusion_order():
         "**Conclusion (", "How to fix")]
     assert idx == sorted(idx)
     assert "Severity rationale" not in report.split("**Conclusion")[0]
+
+
+def test_render_hides_global_context_unless_verbose_flag():
+    r = _result(_finding("nvme timeout", "high"))
+    common = dict(
+        prefetch_text="### $ uptime\n(collecting for: load)\n 10:00 up",
+        changes_text="### $ last -x\nreboot",
+        scan_text="### $ journalctl -k -b -1\nata6: reset failed")
+    hidden = render(r, RawBundle(dmesg_text=""), VerifySummary(), [Block(1, 1, ["x"])],
+                    show_context=False, **common)
+    assert "Appendix: prefetched system state" not in hidden
+    assert "Appendix: system changes" not in hidden
+    assert "Appendix: proactive system scan" not in hidden
+    assert "--verbose" in hidden
+    shown = render(r, RawBundle(dmesg_text=""), VerifySummary(), [Block(1, 1, ["x"])],
+                   show_context=True, **common)
+    assert "Appendix: prefetched system state" in shown
+    assert "Appendix: system changes around the fault" in shown
+    assert "10:00 up" in shown

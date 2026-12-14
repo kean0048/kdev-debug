@@ -20,6 +20,11 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   summary, each finding's `[severity] title`, root-cause hypothesis, verdicts
   — and validation retries state why. `--quiet` suppresses all analysis
   progress and prints only the final report.
+- **Concise report by default; full system context behind `--verbose`.**
+  System-wide collection appendices (system changes, cross-boot / proactive
+  scan, prefetched commands and output) are hidden by default so the report
+  leads with conclusions, their evidence, and per-issue collected commands;
+  `--verbose` brings the full context appendices back.
 - **AI selects deep-verification checks.** Deep collection is no longer
   routed by keyword matching on the concern text: an LLM planner reads the
   issue (title/subsystem/signal/hypothesis/question + previous verdict gap)
