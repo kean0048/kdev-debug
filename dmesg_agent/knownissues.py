@@ -671,6 +671,17 @@ class KnownIssueStore:
 
     # ---------------------------------------------------------- retention
 
+    def mark_extraction_empty(self, issue_id: int, model: str = "") -> None:
+        """Extraction was attempted and found nothing usable (e.g. a feature
+        patch, not a bug report). extracted=2 keeps the row out of the
+        resumable backfill queue without pretending it has a distilled cause.
+        """
+        self._conn.execute(
+            "UPDATE known_issues SET extracted=2, extracted_at=?, "
+            "extraction_model=? WHERE id=? AND extracted=0",
+            (_now(), model, issue_id))
+        self._commit()
+
     def record_matches(self, ids: list[int]) -> None:
         """Feedback: these records were injected as top matches of a diagnosis.
 
@@ -808,6 +819,48 @@ class KnownIssueStore:
                 filled += 1
         return {"scanned": len(rows), "filled": filled,
                 "empty": len(rows) - filled}
+
+    def backfill_versions(self, tree: str | Path, limit: int = 0) -> dict:
+        """Resolve fix commit hashes to the first release tag containing them.
+
+        Deterministic (git describe --contains against a kernel source tree):
+        sets fix.upgrade_to so recall can label a record ALREADY FIXED / NOT
+        yet in the running kernel. Rows whose commit is not in the tree are
+        left untouched; an existing upgrade_to is overwritten only when the
+        tree resolves the commit authoritatively.
+        """
+        from .srcmap import first_release_tag  # local: keep module import light
+
+        rows = self._conn.execute(
+            "SELECT id, fix_json FROM known_issues ORDER BY id").fetchall()
+        scanned = resolved = updated = 0
+        cache: dict[str, str] = {}
+        with self.batch():
+            for row in rows:
+                if limit and scanned >= limit:
+                    break
+                try:
+                    fix = json.loads(row["fix_json"] or "{}")
+                except (TypeError, ValueError):
+                    continue
+                commit = str(fix.get("commit") or "").strip()
+                if not commit:
+                    continue
+                scanned += 1
+                if commit not in cache:
+                    cache[commit] = first_release_tag(tree, commit)
+                tag = cache[commit]
+                if not tag:
+                    continue
+                resolved += 1
+                if fix.get("upgrade_to") != tag:
+                    fix["upgrade_to"] = tag
+                    self._conn.execute(
+                        "UPDATE known_issues SET fix_json=? WHERE id=?",
+                        (json.dumps(fix, ensure_ascii=False), row["id"]))
+                    updated += 1
+        return {"scanned": scanned, "resolved": resolved, "updated": updated,
+                "unresolved": scanned - resolved}
 
     def stats(self) -> dict:
         """Per-level bucket counts: the taxonomy tree."""

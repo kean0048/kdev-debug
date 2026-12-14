@@ -185,6 +185,36 @@ dmesg-agent learn --lore-search 'nvmet-tcp TLS handshake timeout' \
 - Inspect with `KnownIssueStore.get(id)` (`symptom`, `root_cause`, `fix`,
   `log_snippets`, `confidence`, `extraction_model`).
 
+## Backfilling high-value records
+
+`--reextract` re-fetches the source of never-extracted records and distills
+them (resumable: extracted rows are skipped). High-value candidates are bug
+tracker reports plus mailing-list threads whose subject names a defect (fix /
+Fixes: / bug / regression / hang / timeout / oops / crash / …); a record the
+LLM finds nothing usable in (typically a feature patch) is marked
+`extracted=2` so reruns do not retry it forever. Newest threads come first.
+
+```bash
+dmesg-agent learn --reextract --max-extract 40 --reextract-delay 1 \
+  --provider local --base-url http://HOST:8080/v1 \
+  --kernel-src /path/to/linux
+```
+
+The extractor deterministically harvests a commit pointer the model omitted
+from an explicit upstream/backport `commit <sha>` line (preferred) or a
+`Fixes:` trailer, and with `--kernel-src` resolves the commit to the first
+release tag containing it (`fix.upgrade_to`, via `git describe --contains`;
+final releases preferred over -rc). That turns a record into an applicability
+signal: a recall against a running kernel labels it `ALREADY FIXED` /
+`NOT yet in the running kernel`.
+
+`--backfill-versions` does the same resolution offline for every record that
+already carries `fix.commit`:
+
+```bash
+dmesg-agent learn --backfill-versions --kernel-src /path/to/linux
+```
+
 ## Stage 3: public bug-tracker REST adapters
 
 `--tracker-query QUERY` drives the REST sources; each source is optional and

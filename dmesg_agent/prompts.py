@@ -204,7 +204,7 @@ def render_known_issues(matches: list[dict], max_chars: int = 4_000,
         parts.append(f"- #{m.get('id')} [{m.get('subsystem') or '?'}/"
                      f"{m.get('fault_class') or '?'}]{version} {title} "
                      f"(match: {m.get('match', '')})")
-        if not m.get("extracted"):
+        if m.get("extracted") != 1:
             parts.append("  (report only: no extracted cause/fix)")
         if m.get("symptom"):
             parts.append(f"  Symptom: {str(m['symptom'])[:160]}")

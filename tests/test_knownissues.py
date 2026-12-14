@@ -1009,3 +1009,63 @@ def test_learn_auto_prunes_after_ingest(tmp_path, monkeypatch, capsys):
     # the fresh ones may survive a same-second grace edge, so bound, not pin
     assert not (remaining & {f"old{i}" for i in range(5)})
     assert len(remaining) <= 2
+
+
+def test_backfill_versions_resolves_commit_to_release(tmp_path):
+    import subprocess as sp
+    tree = tmp_path / "kern"
+    tree.mkdir()
+    env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
+           "HOME": str(tree)}
+    (tree / "a.c").write_text("int a;\n")
+    sp.run(["git", "-C", str(tree), "init", "-q", "."], check=True, env=env)
+    sp.run(["git", "-C", str(tree), "add", "-A"], check=True, env=env)
+    sp.run(["git", "-C", str(tree), "commit", "-q", "-m", "one"], check=True, env=env)
+    sha = sp.run(["git", "-C", str(tree), "rev-parse", "HEAD"],
+                 capture_output=True, text=True).stdout.strip()
+    sp.run(["git", "-C", str(tree), "tag", "v6.12-rc1"], check=True, env=env)
+    sp.run(["git", "-C", str(tree), "tag", "v6.12"], check=True, env=env)
+    store = KnownIssueStore(tmp_path / "ki.db")
+    c = classify_text("x", "[1.0] nvme nvme0: I/O 12 timeout")
+    store.upsert(source="lore", source_id="a", url="u", title="t",
+                 classification=c, fix={"commit": sha})
+    store.upsert(source="lore", source_id="b", url="u", title="t2",
+                 classification=classify_text("x", "[2.0] Out of memory: Killed process 1"),
+                 fix={"commit": "deadbeef1234"})
+    report = store.backfill_versions(tree)
+    assert report["scanned"] == 2 and report["resolved"] == 1
+    assert report["updated"] == 1 and report["unresolved"] == 1
+    rows = {r["source_id"]: r for r in store.list(limit=10)}
+    assert rows["a"]["fix"]["upgrade_to"] == "v6.12"
+    assert "upgrade_to" not in rows["b"]["fix"]
+    assert store.backfill_versions(tree)["updated"] == 0  # idempotent
+    store.close()
+
+
+def test_mark_extraction_empty_keeps_row_out_of_backfill(tmp_path):
+    store = KnownIssueStore(tmp_path / "ki.db")
+    c = classify_text("x", "[1.0] nvme nvme0: I/O 12 timeout")
+    store.upsert(source="lore", source_id="m1", url="u", title="[PATCH] add feature",
+                 classification=c)
+    row = store.get_by_source_id("lore", "m1")
+    store.mark_extraction_empty(row["id"], "test-model")
+    fresh = store.get(row["id"])
+    assert fresh["extracted"] == 2
+    assert fresh["extraction_model"] == "test-model"
+    # re-marking must not overwrite a real extraction
+    store.mark_extraction_empty(row["id"], "other")
+    assert store.get(row["id"])["extraction_model"] == "test-model"
+    store.close()
+
+
+def test_high_value_selection_includes_defect_threads_not_feature_patches():
+    from dmesg_agent.plugins.learn import _is_high_value_row, _reextract_rank
+    assert _is_high_value_row({"source": "lore", "title": "[BUG] ext4: oops in foo"})
+    assert _is_high_value_row({"source": "lore", "title": "[PATCH] nvme: fix timeout"})
+    assert not _is_high_value_row({"source": "lore", "title": "[PATCH] add new feature"})
+    assert not _is_high_value_row({"source": "lore", "title": "off-list chatter"})
+    assert _is_high_value_row(
+        {"source": "bugzilla:bugzilla.kernel.org", "title": "USB-C crash"})
+    assert _reextract_rank({"source": "bugzilla:bugzilla.kernel.org", "title": "x"}) \
+        < _reextract_rank({"source": "lore", "title": "nvme: fix timeout"})

@@ -155,3 +155,26 @@ def test_find_message_none_for_absent_text(tmp_path):
     tpl = normalize_template("[1.0] rcu: INFO: rcu_preempt detected stalls")
     assert sm.find_message([tpl]) == []
     assert sm.render_messages([]) == ""
+
+
+def test_first_release_tag_prefers_final_release(tmp_path):
+    from dmesg_agent.srcmap import first_release_tag
+    tree = make_tree(tmp_path)
+    head = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    _git(tree, "tag", "v7.0-rc1")
+    assert first_release_tag(tree, head) == "v7.0-rc1"
+    _git(tree, "tag", "v7.0")
+    assert first_release_tag(tree, head) == "v7.0"
+    assert first_release_tag(tree, "deadbeef1234") == ""
+    assert first_release_tag(tree, "not-a-hash") == ""
+
+
+def test_first_release_tag_matches_tree_ancestor(tmp_path):
+    from dmesg_agent.srcmap import first_release_tag
+    tree = make_tree(tmp_path)
+    first_commit = subprocess.run(
+        ["git", "-C", str(tree), "rev-list", "--max-parents=0", "HEAD"],
+        capture_output=True, text=True).stdout.split()[0]
+    _git(tree, "tag", "v7.0-rc1")   # HEAD only; the older commit is contained too
+    assert first_release_tag(tree, first_commit) == "v7.0-rc1"

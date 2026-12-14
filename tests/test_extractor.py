@@ -118,3 +118,21 @@ def test_validate_drops_hallucinated_commit():
     assert errors == []
     assert "commit" not in data["fix"]
     assert data["_dropped_fix_commit"] == 1
+
+
+def test_harvest_commit_from_upstream_reference_preferred_over_fixes():
+    from dmesg_agent.extractor import _harvest_commit
+    body = ("commit abcdef1234567890 upstream.\n"
+            "Fixes: 1234567abcdef (\"introducing commit\")\n")
+    assert _harvest_commit(body) == "abcdef1234567890"
+    assert _harvest_commit("Fixes: deadbeef1234 (\"x\")\nrest") == "deadbeef1234"
+    assert _harvest_commit("no hash here") == ""
+
+
+def test_validate_harvests_missing_commit_from_source():
+    source = "patch subject\n\ncommit abcdef1234567890 upstream.\nFixes: 1234567abcdef\n"
+    data, errors = validate_extraction(
+        {"symptom": "s", "root_cause": "r", "fix": {}, "log_snippets": [],
+         "confidence": 0.5}, source)
+    assert errors == []
+    assert data["fix"]["commit"] == "abcdef1234567890"

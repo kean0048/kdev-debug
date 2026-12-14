@@ -127,17 +127,25 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-extract", type=int, default=25, metavar="N",
                    help="max LLM extractions per run (0 = all; default 25)")
     p.add_argument("--reextract", action="store_true",
-                   help="backfill: re-fetch the source of never-extracted records "
-                        "and LLM-extract them (resumable). High-value patch/Fixes "
-                        "rows by default; --reextract-all widens to every unextracted row")
+                       help="backfill: re-fetch the source of never-extracted records "
+                        "and LLM-extract them (resumable). High-value tracker reports "
+                        "and defect-subject threads/patch rows by default; "
+                        "--reextract-all widens to every unextracted row")
     p.add_argument("--reextract-all", action="store_true",
-                   help="with --reextract: include low-value rows, not just patch/Fixes")
+                   help="with --reextract: include low-value rows, not just high-value")
     p.add_argument("--reextract-delay", type=float, default=1.0, metavar="SEC",
                    help="pause between source re-fetches to rate-limit lore (default 1.0)")
     p.add_argument("--backfill-templates", action="store_true",
                    help="fill the message-template key on records ingested before "
                         "it existed (from stored log snippets, else the title); "
                         "offline, no LLM, run once after upgrading")
+    p.add_argument("--backfill-versions", action="store_true",
+                   help="resolve stored fix commits to the first kernel release "
+                        "containing them (fix.upgrade_to) via git describe against "
+                        "--kernel-src; offline, no LLM")
+    p.add_argument("--kernel-src", metavar="PATH",
+                   help="kernel source tree for fix-version resolution "
+                        "(default: $DMESG_AGENT_KERNEL_SRC)")
     p.add_argument("--provider", choices=provider_choices(),
                    help="LLM provider preset for extraction")
     p.add_argument("--base-url", help="LLM base URL for extraction")
@@ -190,6 +198,23 @@ def _issue_month(issue: dict, year: int) -> int | None:
     return stamp.month if stamp.year == year else None
 
 
+def _resolve_fix_version(fix: dict, args) -> None:
+    """Fill fix.upgrade_to from the commit via the kernel source tree (if given).
+
+    Deterministic and offline: a commit present in the tree resolves to the
+    first release that contains it, which turns the record into an
+    applicability signal (ALREADY FIXED / NOT yet in the running kernel).
+    """
+    tree = getattr(args, "kernel_src", None) or os.environ.get("DMESG_AGENT_KERNEL_SRC")
+    commit = str(fix.get("commit") or "").strip()
+    if not (tree and commit and Path(tree).is_dir()):
+        return
+    from ..srcmap import first_release_tag
+    tag = first_release_tag(tree, commit)
+    if tag:
+        fix["upgrade_to"] = tag
+
+
 def _extract_row(store, row: dict, title: str, body: str, client, args,
                  state: dict) -> None:
     """LLM-extract one already-resolved known-issue row."""
@@ -213,8 +238,13 @@ def _extract_row(store, row: dict, title: str, body: str, client, args,
         return
     state["consec"] = 0
     if not data:
+        # nothing usable in this message (usually a feature/refactor patch):
+        # mark it attempted so a resumable backfill does not retry it forever
+        store.mark_extraction_empty(
+            row["id"], getattr(client, "last_model", None) or "")
         print(f"warning: extraction returned unusable JSON for "
-              f"{title[:60]!r}", file=sys.stderr)
+              f"{title[:60]!r} (marked attempted, skipped by reruns)",
+              file=sys.stderr)
         return
     # Keep the deterministic issue-number pointer even when the extractor
     # returns a different (or empty) fix.
@@ -222,6 +252,7 @@ def _extract_row(store, row: dict, title: str, body: str, client, args,
     for key in ("bug", "url"):
         if (row.get("fix") or {}).get(key) and not fix.get(key):
             fix[key] = row["fix"][key]
+    _resolve_fix_version(fix, args)
     store.set_extraction(
         row["id"], symptom=data.get("symptom", ""),
         root_cause=data.get("root_cause", ""), fix=fix,
@@ -368,6 +399,37 @@ def _reextract_value_tier(title: str) -> int:
     return 2
 
 
+def _is_high_value_row(row: dict) -> bool:
+    """Bug-tracker report, or a mailing-list thread whose subject names a defect.
+
+    Tracker reports carry a user symptom by construction; among mailing-list
+    rows only ones with a defect cue (fix/regression/hang/timeout/…/oops) are
+    worth the extraction budget — a "add feature" / "remove driver" patch or
+    off-topic chatter has no root cause to distill and would be marked
+    attempted empty anyway.
+    """
+    source = str(row.get("source") or "")
+    if source.startswith(("bugzilla:", "gitlab:")) or source == "launchpad":
+        return True
+    return bool(_DEFECT_TITLE_RE.search(str(row.get("title") or "")))
+
+
+_DEFECT_TITLE_RE = re.compile(
+    r"\b(fix|fixes|fixed|bug|regression|revert|null|corrupt|deadlock|hang|hung|"
+    r"timeout|leak|overflow|crash|oops|warn|race|stall|fail|error|panic|"
+    r"use-after|uaf|double-free|out-of-bounds)\b", re.I)
+
+
+def _reextract_rank(row: dict) -> tuple:
+    """Ordering: tracker bug reports first, then lore Fixes, then patches, then
+    other defect threads. The caller sorts by source_date first (newest) and
+    this stable sort groups by rank while preserving that recency order."""
+    source = str(row.get("source") or "")
+    if source.startswith(("bugzilla:", "gitlab:")) or source == "launchpad":
+        return (0, 0)
+    return (1, _reextract_value_tier(row.get("title", "")))
+
+
 def _reextract_backfill(store: KnownIssueStore, client: Client, args,
                         state: dict) -> int:
     """Re-fetch the source of never-extracted records and LLM-distill them.
@@ -375,21 +437,23 @@ def _reextract_backfill(store: KnownIssueStore, client: Client, args,
     The store keeps compact index data, not source bodies, so a row ingested
     without --extract can only be distilled by re-fetching its source (a lore
     thread by message-id, a tracker bug by id). By default the high-value
-    subset (patch series / Fixes: pointers) is backfilled; --reextract-all
-    widens to every unextracted row. Resumable: set_extraction flips
-    extracted=1, so a rerun skips finished rows and retries only the rest. One
-    lore thread download is cached per run to serve every message-id it carries.
+    subset (tracker reports and defect-subject threads/patch mails) is
+    backfilled; --reextract-all widens to every unextracted row. Resumable:
+    set_extraction flips extracted=1 and a row with nothing usable is marked
+    extracted=2, so a rerun skips both and retries only the rest. One lore
+    thread download is cached per run to serve every message-id it carries.
     """
     rows = store.list(limit=1 << 30)
     unextracted = [r for r in rows if r.get("extracted") == 0]
     candidates = (unextracted if args.reextract_all else
-                  [r for r in unextracted
-                   if _reextract_value_tier(r.get("title", "")) < 2])
-    candidates.sort(key=lambda r: (_reextract_value_tier(r.get("title", "")),
-                                   r.get("id", 0)))
+                  [r for r in unextracted if _is_high_value_row(r)])
+    # within one rank keep the newest threads first (stable sort twice)
+    candidates.sort(key=lambda r: str(r.get("source_date") or ""), reverse=True)
+    candidates.sort(key=_reextract_rank)
     total = len(candidates)
     cap = args.max_extract or 0
-    scope = "all unextracted" if args.reextract_all else "high-value (patch/Fixes)"
+    scope = ("all unextracted" if args.reextract_all
+             else "high-value (patch/Fixes/tracker)")
     print(f"reextract: {total} never-extracted {scope} candidate(s) "
           f"of {len(unextracted)} unextracted"
           f"{f', cap {cap}' if cap else ''}", file=sys.stderr, flush=True)
@@ -635,6 +699,18 @@ def learn(argv: list[str]) -> int:
 
     def tracker_progress(message: str) -> None:
         print(f"  {message}", file=sys.stderr, flush=True)
+    if args.backfill_versions:
+        tree = args.kernel_src or os.environ.get("DMESG_AGENT_KERNEL_SRC") or ""
+        if not tree or not Path(tree).is_dir():
+            print("error: --backfill-versions needs --kernel-src PATH (or "
+                  "DMESG_AGENT_KERNEL_SRC) pointing at a kernel git tree",
+                  file=sys.stderr)
+            return 2
+        report = store.backfill_versions(tree)
+        print(f"backfill-versions: scanned {report['scanned']} fix commit(s), "
+              f"resolved {report['resolved']}, updated {report['updated']}, "
+              f"not in tree {report['unresolved']}", file=sys.stderr)
+        return 0
     if args.extract or args.reextract:
         cfg = load_config(provider=args.provider, base_url=args.base_url,
                           model=args.model, api_key=args.api_key)

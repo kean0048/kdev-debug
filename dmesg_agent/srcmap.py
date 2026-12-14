@@ -91,6 +91,35 @@ def kernel_includes_tag(running: str, tag: str) -> bool | None:
     return key(rv) >= key(tv)
 
 
+_TAG_BASE_RE = re.compile(r"^(v\d+\.\d+(?:\.\d+)?)(?:-(rc\d+))?$")
+
+
+def first_release_tag(tree: str | Path, commit: str) -> str:
+    """First release tag containing `commit`, or '' when it is not in the tree.
+
+    `git describe --contains` names the earliest tag that contains the commit;
+    for a commit merged during an -rc cycle it reports the rc tag (with an
+    ancestry suffix, which is stripped). When the final release tag for that
+    cycle exists, the final release is returned instead (the version a user
+    can actually upgrade to). Deterministic; distro backports may still differ.
+    """
+    sha = str(commit or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+        return ""
+    out = _git(str(tree), "describe", "--contains", sha, "--tags",
+               "--abbrev=0", timeout=60).strip()
+    if not out:
+        return ""
+    base = out.split("~")[0].split("^")[0].strip()
+    m = _TAG_BASE_RE.match(base)
+    if m and m.group(2):
+        final = m.group(1)
+        if _git(str(tree), "rev-parse", "-q", "--verify",
+                f"refs/tags/{final}", timeout=30).strip():
+            return final
+    return base
+
+
 def extract_symbols(log_lines: list[str], cap: int = 12) -> list[tuple[str, str]]:
     """Extract (function, module) pairs from log lines, deduplicated in order of appearance."""
     seen: dict[str, str] = {}

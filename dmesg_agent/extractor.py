@@ -119,6 +119,29 @@ def _verify_fix_refs(fix: dict, source_text: str) -> tuple[dict, int]:
     return fix, dropped
 
 
+_FIXES_HASH_RE = re.compile(r"(?im)^\s*Fixes:\s*([0-9a-f]{7,40})\b")
+_UPSTREAM_HASH_RE = re.compile(r"(?i)\bcommit\s+([0-9a-f]{7,40})\b")
+_UPSTREAM_SHA_FIRST_RE = re.compile(r"(?i)^\s*([0-9a-f]{7,40})\s+\(?upstream")
+
+
+def _harvest_commit(source_text: str) -> str:
+    """Deterministic commit pointer from the source when the model gave none.
+
+    Prefer an explicit upstream/backport commit reference ("commit <sha>
+    upstream", "<sha> (upstream ...)") over a Fixes: trailer, because Fixes:
+    names the commit that *introduced* the bug while the commit we store
+    drives the fix's release applicability. Always verbatim from the source.
+    """
+    for line in (source_text or "").splitlines():
+        if re.match(r"(?i)^\s*fixes\s*:", line):
+            continue
+        m = _UPSTREAM_HASH_RE.search(line) or _UPSTREAM_SHA_FIRST_RE.search(line)
+        if m:
+            return m.group(1)
+    m = _FIXES_HASH_RE.search(source_text or "")
+    return m.group(1) if m else ""
+
+
 def validate_extraction(obj: dict | None, source_text: str) -> tuple[dict | None, list[str]]:
     if not isinstance(obj, dict):
         return None, ["output is not a valid JSON object"]
@@ -126,6 +149,11 @@ def validate_extraction(obj: dict | None, source_text: str) -> tuple[dict | None
     root_cause = str(obj.get("root_cause") or "").strip()[:400]
     fix = _clean_fix(obj.get("fix"))
     fix, dropped_fix = _verify_fix_refs(fix, source_text)
+    if not fix.get("commit"):
+        harvested = _harvest_commit(source_text)
+        if harvested:
+            fix = dict(fix)
+            fix["commit"] = harvested
     snippets, dropped = _filter_snippets(obj.get("log_snippets"), source_text)
     try:
         confidence = max(0.0, min(1.0, float(obj.get("confidence", 0.0))))

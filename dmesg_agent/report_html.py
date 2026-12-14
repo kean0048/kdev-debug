@@ -194,7 +194,7 @@ def _known_issues_details(result: dict) -> str:
             u = usage.get(str(m.get("id")))
             model = (f"{_e(u.get('used', '?'))} — "
                      f"{_e(_trim(u.get('why', ''), 90))}" if u else "not reported")
-            record = "extracted" if m.get("extracted") else "index only"
+            record = "extracted" if m.get("extracted") == 1 else "index only"
             klass = (f"{_e(m.get('subsystem', '?'))}/"
                      f"{_e(m.get('fault_class', '?'))}")
             if m.get("version_tag"):
