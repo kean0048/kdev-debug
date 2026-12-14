@@ -92,6 +92,68 @@ def kernel_includes_tag(running: str, tag: str) -> bool | None:
 
 
 _TAG_BASE_RE = re.compile(r"^(v\d+\.\d+(?:\.\d+)?)(?:-(rc\d+))?$")
+_KERNEL_RELEASE_RE = re.compile(r"^v\d+\.\d+(?:-rc\d+)?$")
+
+
+def release_tag_map(tree: str | Path, commits: set[str], since: str = "") -> dict[str, str]:
+    """Map many commits to the first release tag containing each (batch form).
+
+    Walks mainline release/rc tags in creatordate order and assigns each
+    commit to the first tag window (`rev-list tag ^prev`) that contains it;
+    an -rc tag is normalized to its final release when that tag exists.
+    Returns only commits that were found.
+    """
+    from datetime import date, timedelta
+
+    want = {c.strip() for c in commits if c and c.strip()}
+    if not want:
+        return {}
+    out = _git(str(tree), "for-each-ref", "--sort=creatordate",
+               "--format=%(creatordate:short) %(refname:short)", "refs/tags",
+               timeout=60)
+    tags: list[tuple[str, str]] = []
+    for line in out.splitlines():
+        stamp, _, name = line.partition(" ")
+        if _KERNEL_RELEASE_RE.match(name):
+            tags.append((stamp, name))
+    if not tags:
+        return {}
+    cutoff = ""
+    if since:
+        try:
+            cutoff = (date.fromisoformat(since[:10]) - timedelta(days=400)).isoformat()
+        except ValueError:
+            cutoff = ""
+    idx = next((i for i, (stamp, _n) in enumerate(tags)
+                if not cutoff or stamp >= cutoff), 0)
+    prev = tags[idx - 1][1] if idx > 0 else None
+    tag_names = {name for _s, name in tags}
+    assigned: dict[str, str] = {}
+    remaining = set(want)
+    for _stamp, name in tags[idx:]:
+        if not remaining:
+            break
+        args = ["rev-list", name] + ([f"^{prev}"] if prev else [])
+        revs = _git(str(tree), *args, timeout=120)
+        for line in revs.splitlines():
+            sha = line.strip()
+            if sha in remaining:
+                assigned[sha] = name
+                remaining.discard(sha)
+        prev = name
+    result: dict[str, str] = {}
+    for sha, tag in assigned.items():
+        m = re.match(r"^(v\d+\.\d+)-rc\d+$", tag)
+        if m and m.group(1) in tag_names:
+            result[sha] = m.group(1)
+        else:
+            result[sha] = tag
+    # a commit not seen in any window (rare) falls back to the per-commit path
+    for sha in list(remaining)[:50]:
+        tag = first_release_tag(tree, sha)
+        if tag:
+            result[sha] = tag
+    return result
 
 
 def first_release_tag(tree: str | Path, commit: str) -> str:

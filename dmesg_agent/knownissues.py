@@ -327,7 +327,8 @@ class KnownIssueStore:
                classification: Classification, root_cause: str = "",
                fix: dict | None = None, confidence: float = 0.0,
                status: str = "unknown", series_key: str = "",
-               source_date: str = "", version_tag: str = "") -> bool:
+               source_date: str = "", version_tag: str = "",
+               merge: bool = True) -> bool:
         """Insert or dedupe. Returns True when a NEW row was created.
 
         Dedup rules, in order: (source, source_id) idempotency; the same
@@ -350,7 +351,7 @@ class KnownIssueStore:
         # Versioned documentation entries are distinct issues even when they
         # share a structural signature (e.g. two NVMe known/fixed entries).
         # Only the (source, source_id) idempotency key de-duplicates them.
-        if not source.startswith("redhat-docs"):
+        if merge and not source.startswith("redhat-docs"):
             if series_key:
                 dup = self._conn.execute(
                     "SELECT id, urls_json, source_date, status, fix_json "

@@ -178,3 +178,18 @@ def test_first_release_tag_matches_tree_ancestor(tmp_path):
         capture_output=True, text=True).stdout.split()[0]
     _git(tree, "tag", "v7.0-rc1")   # HEAD only; the older commit is contained too
     assert first_release_tag(tree, first_commit) == "v7.0-rc1"
+
+
+def test_release_tag_map_batches_commits_to_release(tmp_path):
+    from dmesg_agent.srcmap import release_tag_map
+    tree = make_tree(tmp_path)
+    first = subprocess.run(["git", "-C", str(tree), "rev-list", "--max-parents=0", "HEAD"],
+                           capture_output=True, text=True).stdout.split()[0]
+    head = subprocess.run(["git", "-C", str(tree), "rev-parse", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    _git(tree, "tag", "v7.0-rc1")
+    _git(tree, "tag", "v7.0")
+    got = release_tag_map(tree, {first, head, "deadbeef1234"}, since="2000-01-01")
+    assert got.get(first) == "v7.0"
+    assert got.get(head) == "v7.0"
+    assert "deadbeef1234" not in got

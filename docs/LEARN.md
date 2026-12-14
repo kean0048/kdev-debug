@@ -215,6 +215,22 @@ already carries `fix.commit`:
 dmesg-agent learn --backfill-versions --kernel-src /path/to/linux
 ```
 
+## Kernel git history source
+
+The kernel tree itself is the richest ground truth for symptom -> root cause
+-> fix -> release. `learn --git-history PATH` walks non-merge commits with a
+`Fixes:` trailer or `Reported-by: syzbot` (since `--git-since`, default
+2024-11-01, capped by `--git-limit`), keeps commits whose subject/body names
+a defect, and stores one compact record per fix commit: subject as symptom,
+the first description paragraph as root cause, the commit hash as
+`fix.commit`, the first release containing it as `fix.upgrade_to`
+(batch-resolved with `srcmap.release_tag_map`), plus log-like message lines
+as verbatim snippets/templates. Offline and deterministic.
+
+```bash
+dmesg-agent learn --git-history /path/to/linux --git-since 2024-11-01 --git-limit 25000
+```
+
 ## Stage 3: public bug-tracker REST adapters
 
 `--tracker-query QUERY` drives the REST sources; each source is optional and

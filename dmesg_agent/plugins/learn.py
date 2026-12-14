@@ -146,6 +146,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--kernel-src", metavar="PATH",
                    help="kernel source tree for fix-version resolution "
                         "(default: $DMESG_AGENT_KERNEL_SRC)")
+    p.add_argument("--git-history", metavar="PATH",
+                   help="distill recent fix commits (Fixes: + defect keywords) from "
+                        "a kernel git tree into the known-issue store (offline, deterministic)")
+    p.add_argument("--git-since", default="2024-11-01", metavar="DATE",
+                   help="with --git-history: only commits since this date (default 2024-11-01)")
+    p.add_argument("--git-limit", type=int, default=25000, metavar="N",
+                   help="with --git-history: max commits to ingest (default 25000; 0 = all)")
     p.add_argument("--provider", choices=provider_choices(),
                    help="LLM provider preset for extraction")
     p.add_argument("--base-url", help="LLM base URL for extraction")
@@ -699,6 +706,21 @@ def learn(argv: list[str]) -> int:
 
     def tracker_progress(message: str) -> None:
         print(f"  {message}", file=sys.stderr, flush=True)
+    if args.git_history:
+        from ..githistory import ingest_git_history
+        if not Path(args.git_history).is_dir():
+            print(f"error: --git-history {args.git_history} is not a directory",
+                  file=sys.stderr)
+            return 2
+        report = ingest_git_history(
+            store, args.git_history, since=args.git_since,
+            limit=int(args.git_limit or 0),
+            progress=lambda m: print(m, file=sys.stderr, flush=True))
+        print(f"git-history: scanned {report['commits_scanned']} Fixes commit(s), "
+              f"selected {report['selected']}, new {report['new']}, "
+              f"extracted {report['extracted']}, tags resolved "
+              f"{report['tag_resolved']}", file=sys.stderr)
+        return 0
     if args.backfill_versions:
         tree = args.kernel_src or os.environ.get("DMESG_AGENT_KERNEL_SRC") or ""
         if not tree or not Path(tree).is_dir():
