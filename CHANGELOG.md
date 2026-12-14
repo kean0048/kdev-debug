@@ -7,6 +7,22 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ### Changed
 
+- **Sensible defaults: fewer flags for the common case.** `--cross-boot` now
+  defaults to 2 (correlate the previous two boots' error logs; `0` disables),
+  and `--color auto` stays the default so a terminal report is colored without
+  any flag. Provider and base URL come from the saved config file
+  (`dmesg-agent config set base_url ...`) — no per-run `--provider/--base-url`.
+- **Clean terminal output with semantic colors.** The live model stream no
+  longer echoes the raw JSON answer to stderr (it is rendered into the report);
+  the terminal shows only compact progress lines (`▶`, `… thinking`, `✓ answer
+  ready`). `apply_ansi` now color-codes by role — conclusions (verdict box, finding
+  headlines, summary) in bold/severity colors, executed commands cyan, their
+  output dim, verified log evidence and deterministic facts green,
+  model-authored analysis (hypothesis / causal chain / next steps) magenta,
+  warnings yellow — with a one-line legend. Each finding now separates a
+  labelled **Evidence basis (N/N verbatim quotes verified)** table from a
+  **Analysis (how this conclusion was derived)** block, and the report shows
+  prefetched commands and their output in a new appendix.
 - **Evidence verification now has teeth.** An unverified conclusion is no longer
   a conclusion: a finding whose quotes cannot be verified against the corpus is
   demoted to `inconclusive_concerns` (`unverified: "finding"`), and a dismissal
@@ -93,6 +109,17 @@ All notable changes to dmesg-agent. Versioning follows the single source in
 
 ### Added
 
+- **High-value known-issue backfill: versions, root causes, fix commits.**
+  `learn --backfill-versions --kernel-src PATH` resolves stored fix commits to
+  the first kernel release containing them (`fix.upgrade_to`, deterministic
+  `git describe --contains`; final releases preferred over -rc) so recall can
+  label records `ALREADY FIXED` / `NOT yet in the running kernel`. `--reextract`
+  now targets bug-tracker reports and mailing-list threads whose subject names
+  a defect (not feature patches), extracts them with the configured LLM, marks
+  records with nothing usable as `extracted=2` so reruns skip them, and
+  resolves each new fix commit to its release. The extractor deterministically
+  harvests a commit pointer the model omitted (upstream `commit <sha>`, else
+  `Fixes:`), and recall treats `extracted=2` as index-only.
 - **Message-template keys make known-issue recall precise.** A new
   `dmesg_agent/templates.py` masks volatile parts of a log line (timestamps,
   addresses, counters, pids) into a stable template; the same failure prints

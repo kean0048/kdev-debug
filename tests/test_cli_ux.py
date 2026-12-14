@@ -53,3 +53,18 @@ def test_no_thinking_flag_parses_and_merges_into_extra_body():
     assert cfg.extra_body["chat_template_kwargs"] == {"enable_thinking": False,
                                                       "tools": False}
     assert cfg.extra_body["top_k"] == 20  # other endpoint knobs survive
+
+
+def test_streamer_does_not_echo_raw_model_answer(capsys):
+    from dmesg_agent.cli import _Streamer
+    s = _Streamer("analysis attempt 1")
+    raw = '{"summary":"' + "x" * 5000 + '","findings":[]}'
+    for i in range(0, len(raw), 37):
+        s.cb(("content", raw[i:i + 37]))
+    s.cb(("reasoning", "r" * 4500))
+    s.finish()
+    err = capsys.readouterr().err
+    assert '"summary"' not in err          # no raw JSON wall
+    assert "x" * 100 not in err
+    assert "answer ready" in err and "5," in err
+    assert "thinking (4,500 chars)" in err

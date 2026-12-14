@@ -199,7 +199,8 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
            blocks: list[Block], raw_text: str = "", prefetch_used: bool = False,
            deep_used: bool = False, source_text: str = "", srcmap_version: str = "",
            scan_used: bool = False, scan_text: str = "",
-           changes_text: str = "", matrix_text: str = "") -> str:
+           changes_text: str = "", matrix_text: str = "",
+           prefetch_text: str = "") -> str:
     verdict = build_verdict(result, summary)
     out: list[str] = ["# dmesg AI diagnosis report", "", "```text",
                       render_verdict_box(verdict), "```", ""]
@@ -307,14 +308,18 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
                 out.append(f"- 🗂 Case #{case.get('id', '?')} ({case.get('tier', '?')} match, "
                            f"status {case.get('status', '?')}, "
                            f"{case.get('occurrences', '?')} occurrence(s){suffix})")
+            evs = [e for e in (f.get("evidence") or []) if isinstance(e, dict)]
+            ok = sum(1 for e in evs if e.get("verified"))
+            out.append(f"- **Evidence basis ({ok}/{len(evs)} verbatim quote(s) verified):**")
+            out.extend(_evidence_table(evs))
+            out.append("- **Analysis (how this conclusion was derived):**")
+            out.append(f"- Root-cause hypothesis: {f.get('root_cause_hypothesis', '(none)')}")
             if f.get("severity_explanation"):
                 out.append(f"- Severity rationale: {f['severity_explanation']}")
-            out.append(f"- Root-cause hypothesis: {f.get('root_cause_hypothesis', '(none)')}")
             if f.get("attribution"):
                 out.append(f"- 🧭 Component attribution: {f['attribution']}")
-            out.extend(_evidence_table(f.get("evidence", [])))
             if f.get("causal_chain"):
-                out.append(f"\n- Causal chain: {f['causal_chain']}")
+                out.append(f"- Causal chain: {f['causal_chain']}")
             steps = f.get("next_steps") or []
             if steps:
                 out.append("- How to fix / next actions:")
@@ -337,7 +342,10 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
             out.append(f"- Signal: {c.get('signal_reason', '(none)')}")
             out.append(f"- Hypothesis: {c.get('hypothesis', '(none)')}")
             out.append(f"- Needed for a verdict: {c.get('verification_question', '(the model did not say)')}")
-            out.extend(_evidence_table(c.get("evidence", [])))
+            cevs = [e for e in (c.get("evidence") or []) if isinstance(e, dict)]
+            cok = sum(1 for e in cevs if e.get("verified"))
+            out.append(f"- **Evidence basis ({cok}/{len(cevs)} verbatim quote(s) verified):**")
+            out.extend(_evidence_table(cevs))
             ddv = c.get("deep_dive") or {}
             if ddv:
                 v = ddv.get("verdict", "failed")
@@ -385,6 +393,13 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
     if scan_text:
         out.append("## Appendix: proactive system scan / forensics data\n")
         out.append(scan_text)
+        out.append("")
+
+    if prefetch_text:
+        out.append("## Appendix: prefetched system state\n")
+        out.append("> Whitelisted commands run deterministically before the LLM "
+                   "analysis; their output joins the evidence corpus.\n")
+        out.append(prefetch_text)
         out.append("")
 
     if matrix_text:
@@ -459,6 +474,15 @@ def render_brief(result: dict | None, bundle: RawBundle, summary: VerifySummary)
 
 # --------------------------------------------------------------- ANSI
 
+_RESET = "\x1b[0m"
+_BOLD = "\x1b[1m"
+_DIM = "\x1b[2m"
+_CONCLUSION = "\x1b[1;37m"  # the verdict / conclusion text itself
+_CMD = "\x1b[1;36m"        # executed commands
+_EVIDENCE = "\x1b[32m"     # verified log quotes / deterministic facts
+_ANALYSIS = "\x1b[1;35m"   # model-authored reasoning and next steps
+_CAUTION = "\x1b[33m"      # unverified / warnings
+
 _ANSI = {
     "🔴 critical": "\x1b[1;31m",
     "🟠 high": "\x1b[1;33m",
@@ -474,12 +498,156 @@ _ANSI = {
     "DO NOW": "\x1b[1m",
 }
 
+_SEVERITY_LINES = (
+    ("🔴 critical", "\x1b[1;31m"),
+    ("🟠 high", "\x1b[1;33m"),
+    ("🟡 medium", "\x1b[0;33m"),
+    ("⚪ low", "\x1b[0;37m"),
+)
+_HEALTH_LINES = (
+    ("HEALTH: CRITICAL", "\x1b[1;31m"),
+    ("HEALTH: WARNING", "\x1b[1;33m"),
+    ("HEALTH: ATTENTION", "\x1b[33m"),
+    ("HEALTH: UNKNOWN", "\x1b[1;35m"),
+    ("HEALTH: UNVERIFIED", "\x1b[1;31m"),
+    ("HEALTH: OK", "\x1b[1;32m"),
+    ("HEALTH: NO DATA", "\x1b[1;35m"),
+)
+
+_ANALYSIS_LABEL_RE = re.compile(
+    r"^(\s*-\s+)((?:Root-cause hypothesis|Severity rationale|Causal chain|"
+    r"🧭 Component attribution|Hypothesis|Signal|Needed for a verdict|"
+    r"How to fix / next actions):)(.*)$")
+
+
+def ansi_legend() -> str:
+    """One-line key for the terminal color scheme (shown above colored output)."""
+    return (
+        f"{_DIM}Colors:{_RESET} "
+        f"{_CONCLUSION}conclusion{_RESET} · "
+        f"{_CMD}command{_RESET} · "
+        f"{_DIM}command output{_RESET} · "
+        f"{_EVIDENCE}verified evidence{_RESET} · "
+        f"{_ANALYSIS}analysis{_RESET} · "
+        f"{_CAUTION}caution{_RESET}"
+    )
+
 
 def apply_ansi(text: str) -> str:
-    """Colorize severity labels and section headings for a TTY."""
-    for needle, code in _ANSI.items():
-        text = text.replace(needle, f"{code}{needle}\x1b[0m")
-    return re.sub(r"(?m)^(#{1,3} .*)$", "\x1b[1m\\g<1>\x1b[0m", text)
+    """Colorize the terminal report by semantic role.
+
+    Kind      → color   → what it marks
+    conclusion→ white   → verdict/summary, finding headlines (severity-colored)
+    command   → cyan    → whitelisted commands the tool executed ($ ... lines)
+    output    → dim     → stdout of those commands
+    evidence  → green   → verbatim log quotes / deterministic facts / verified rows
+    analysis  → magenta → model-authored hypothesis, causal chain, next steps
+    caution   → yellow  → unverified conclusions, evidence mismatches
+    """
+    out: list[str] = []
+    in_fence = False
+    fence_is_output = False
+    cmd_output = False
+    in_now = False
+    section = ""
+    for raw in text.split("\n"):
+        line = raw
+        if line.startswith("```"):
+            if not in_fence:
+                in_fence = True
+                recent = "\n".join(out[-4:])
+                fence_is_output = bool(re.search(r"\$ ", recent)) or "Purpose:" in recent
+                out.append(f"{_DIM}{line}{_RESET}" if fence_is_output else line)
+            else:
+                in_fence = False
+                out.append(f"{_DIM}{line}{_RESET}" if fence_is_output else line)
+                fence_is_output = False
+                cmd_output = False
+            continue
+        if in_fence and fence_is_output:
+            out.append(f"{_DIM}{line}{_RESET}" if line else "")
+            continue
+        if line.startswith(("### $ ", "## $ ")):
+            cmd_output = True
+            out.append(f"{_CMD}{line}{_RESET}")
+            continue
+        if line.startswith(("✅ `$ ", "⏭ `$ ", "∅ `$ ")):
+            cmd_output = True
+            out.append(re.sub(r"(`\$ [^`]*`)",
+                              lambda m: f"{_CMD}{m.group(1)}{_RESET}", line))
+            continue
+        if re.match(r"^#{1,3} ", line):
+            section = line.lstrip("# ").strip().lower()
+            cmd_output = False
+            in_now = False
+            sev_code = next((code for key, code in _SEVERITY_LINES if key in line), None)
+            if sev_code:
+                # the finding headline IS the conclusion: color the whole line
+                out.append(f"{sev_code}{line}{_RESET}")
+            else:
+                out.append(f"{_BOLD}{line}{_RESET}")
+            continue
+        if line.startswith("+---") or line.startswith("| HEALTH:"):
+            in_now = False
+        if line.startswith("| HEALTH:"):
+            code = next((c for key, c in _HEALTH_LINES if key in line), _CONCLUSION)
+            out.append(f"{code}{line}{_RESET}")
+            continue
+        box_sev = re.match(r"^\|\s*\d+\.\s*\[(critical|high|medium|low)\]", line)
+        if box_sev:
+            code = {
+                "critical": "\x1b[1;31m", "high": "\x1b[1;33m",
+                "medium": "\x1b[0;33m", "low": "\x1b[0;37m",
+            }[box_sev.group(1)]
+            out.append(f"{code}{line}{_RESET}")
+            continue
+        if line.strip().lstrip("| ").startswith("DO NOW"):
+            in_now = True
+        if in_now and re.match(r"^\|\s+\d+\.\s", line):
+            out.append(f"{_ANALYSIS}{line}{_RESET}")
+            continue
+        if line.startswith(("## Appendix:", "---", "| ", "- ", "> ")):
+            cmd_output = False
+        if cmd_output and line:
+            out.append(f"{_DIM}{line}{_RESET}")
+            continue
+        if line.startswith("| ✅ |"):
+            out.append(f"{_EVIDENCE}{line}{_RESET}")
+            continue
+        if line.startswith(("| ⚠ |", "|⚠|")):
+            out.append(f"{_CAUTION}{line}{_RESET}")
+            continue
+        if line.startswith(("- ✅ ", "✅ ")):
+            out.append(f"{_EVIDENCE}{line}{_RESET}")
+            continue
+        if line.startswith(("- ⚠ ", "> ⚠")):
+            out.append(f"{_CAUTION}{line}{_RESET}")
+            continue
+        if line.startswith("- **Evidence basis"):
+            out.append(f"{_EVIDENCE}{line}{_RESET}")
+            continue
+        if line.startswith("- **Analysis ("):
+            out.append(f"{_ANALYSIS}{line}{_RESET}")
+            continue
+        m = _ANALYSIS_LABEL_RE.match(line)
+        if m:
+            out.append(f"{m.group(1)}{_ANALYSIS}{m.group(2)}{_RESET}{m.group(3)}")
+            continue
+        if section == "overall conclusion" and line.strip() \
+                and not line.startswith(("---", "- ", "|", "> ")):
+            out.append(f"{_CONCLUSION}{line}{_RESET}")
+            continue
+        if "deterministic facts" in section and line.startswith("- "):
+            out.append(f"{_EVIDENCE}{line}{_RESET}")
+            continue
+        for needle, code in _ANSI.items():
+            if needle in line:
+                line = line.replace(needle, f"{code}{needle}{_RESET}")
+        if "Counter-evidence:" in line:
+            line = line.replace("Counter-evidence:",
+                                f"{_EVIDENCE}Counter-evidence:{_RESET}")
+        out.append(line)
+    return "\n".join(out)
 
 
 def _known_issues_appendix(out: list[str], result: dict) -> None:
@@ -522,7 +690,7 @@ def _known_issues_appendix(out: list[str], result: dict) -> None:
             model = f"{_esc(u.get('used', '?'))} — {_esc(_short(u.get('why', ''), 90))}"
         else:
             model = "not reported"
-        record = "extracted" if m.get("extracted") else "index only"
+        record = "extracted" if m.get("extracted") == 1 else "index only"
         klass = (f"{_esc(m.get('subsystem', '?'))}/"
                  f"{_esc(m.get('fault_class', '?'))}")
         if m.get("version_tag"):

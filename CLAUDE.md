@@ -38,6 +38,8 @@ python evals/kb_audit.py                                    # known-issue recall
 evals/validate.sh l0|l1|l2|l3|gate|compare                  # cross-model validation pipeline (docs/VALIDATION.md)
 dmesg-agent skills list|show ID|build                       # confirmed cases → markdown diagnostic skills
 dmesg-agent learn --backfill-templates                      # fill the template key on old records (offline)
+dmesg-agent learn --backfill-versions --kernel-src PATH     # resolve fix commits to release tags (offline)
+dmesg-agent learn --reextract --kernel-src PATH --max-extract 40   # high-value backfill (LLM + source refetch, resumable)
 dmesg-agent memory build                                     # declarative memory candidates
 dmesg-agent memory stats
 dmesg-agent memory promote --baseline base.json --candidate mem.json  # A/B gate

@@ -225,3 +225,63 @@ def test_system_changes_without_timestamp_skips_window():
     run_system_changes(ex, None)
     assert not any("--since '20" in c for c, _ in ex.runs)
     assert any("last -x" in c for c, _ in ex.runs)
+
+
+def test_ansi_colors_by_semantic_role():
+    text = "\n".join([
+        "### $ smartctl -H /dev/sda",
+        "SMART overall-health self-assessment test result: PASSED",
+        "```text",
+        "output line",
+        "```",
+        "| ✅ | 12 | ata1: hard resetting link | this is the evidence |",
+        "- Root-cause hypothesis: the cable is loose",
+        "- How to fix / next actions:",
+        "  - replace the SATA cable",
+        "## Appendix: deterministic facts (rule-extracted)",
+        "- **ata** `ata1`: link reset x3 (line 12)",
+    ])
+    out = apply_ansi(text)
+    assert "\x1b[1;36m### $ smartctl" in out          # command cyan
+    assert "\x1b[2mSMART overall-health" in out       # output dim
+    assert "\x1b[2moutput line" in out
+    assert "\x1b[32m| ✅ | 12 |" in out                # evidence green
+    assert "\x1b[1;35mRoot-cause hypothesis:" in out  # analysis magenta
+    assert "\x1b[1;35mHow to fix / next actions:" in out
+    assert "\x1b[32m- **ata**" in out                 # facts green
+
+
+def test_render_shows_prefetched_commands_and_output():
+    r = _result(_finding("nvme timeout", "high"))
+    report = render(r, RawBundle(dmesg_text=""), VerifySummary(), [Block(1, 1, ["x"])],
+                    prefetch_text="### $ uptime\n(collecting for: load)\n 10:00 up")
+    assert "Appendix: prefetched system state" in report
+    assert "### $ uptime" in report and "10:00 up" in report
+
+
+def test_ansi_highlights_conclusion_and_derivation_labels():
+    text = "\n".join([
+        "+------------------+",
+        "| HEALTH: CRITICAL  — disk failing |",
+        "| 1. [critical] SATA link failure (storage) |",
+        "| DO NOW |",
+        "|   1. replace cable |",
+        "+------------------+",
+        "## Overall conclusion",
+        "The disk is failing now.",
+        "## Confirmed issues",
+        "### 1. 🔴 critical | SATA link failure",
+        "- **Evidence basis (1/1 verbatim quote(s) verified):**",
+        "| ✅ | 2 | ata1: hard resetting link | evidence |",
+        "- **Analysis (how this conclusion was derived):**",
+        "- Root-cause hypothesis: broken cable",
+        "- How to fix / next actions:",
+    ])
+    out = apply_ansi(text)
+    assert "\x1b[1;31m| HEALTH: CRITICAL" in out        # whole health line colored
+    assert "\x1b[1;31m| 1. [critical]" in out           # top issue colored
+    assert "\x1b[1;35m|   1. replace cable" in out      # DO NOW action
+    assert "\x1b[1;37mThe disk is failing now." in out  # conclusion summary
+    assert "\x1b[1;31m### 1. 🔴 critical | SATA link failure" in out  # whole headline
+    assert "\x1b[32m- **Evidence basis" in out          # evidence basis label
+    assert "\x1b[1;35m- **Analysis (" in out            # analysis label

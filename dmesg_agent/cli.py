@@ -32,7 +32,7 @@ from .logutil import configure_logging
 from .passwds import PassResolver
 from .plugins import RunContext
 from .providers import get_provider, provider_choices, provider_table
-from .report import apply_ansi, render
+from .report import ansi_legend, apply_ansi, render
 from .scorecard import format_for_check, latest_score, score_main
 from .triage import COVERAGE_SIGNALS, Block, find_blocks, render_blocks
 from .verify import VerifySummary, enforce_verification, verify_result
@@ -97,8 +97,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--vmlinux", help="vmlinux debuginfo for --vmcore (or set DMESG_AGENT_VMLINUX)")
     p.add_argument("--live-probe", action="store_true",
                    help="live kernel data-structure forensics via drgn (/proc/kcore, needs root)")
-    p.add_argument("--cross-boot", type=int, default=0, metavar="N",
-                   help="correlate error-level kernel logs of the previous N boots (recurrence check)")
+    p.add_argument("--cross-boot", type=int, default=2, metavar="N",
+                   help="correlate error-level kernel logs of the previous N boots "
+                        "(recurrence check; default 2, 0 disables)")
     p.add_argument("--no-knowledge", action="store_true",
                    help="do not record this run into the per-host case library")
     p.add_argument("--auto-confirm", action="store_true",
@@ -409,31 +410,44 @@ class _Log:
 
 
 class _Streamer:
-    """Live model output to stderr (sashiko-style): reasoning is summarized as
-    progress ticks, the answer itself is printed as it arrives."""
+    """Quiet live progress on stderr: reasoning and answer size ticks only.
+
+    The model's answer is JSON that the report renderer turns into the
+    verdict-first output; echoing the raw stream to the terminal is a wall of
+    compressed JSON (useless and ugly). Keep the terminal clean — show compact
+    progress lines, and the answer itself goes to the report/archive.
+    """
+    TICK = 4000
 
     def __init__(self, label: str):
         self.label = label
         self.reason_chars = 0
-        self.content_started = False
+        self.content_chars = 0
+        self._next_tick = self.TICK
+        self._done = False
         print(f"  ▶ {label}", file=sys.stderr, flush=True)
 
     def cb(self, part: tuple[str, str]) -> None:
         kind, txt = part
         if kind == "reasoning":
-            before = self.reason_chars // 4000
+            before = self.reason_chars // self.TICK
             self.reason_chars += len(txt)
-            if self.reason_chars // 4000 != before:
-                print(f"    … thinking ({self.reason_chars} chars)", file=sys.stderr, flush=True)
-        else:
-            if not self.content_started:
-                self.content_started = True
-                print("    answer: ", end="", file=sys.stderr, flush=True)
-            print(txt, end="", file=sys.stderr, flush=True)
+            if self.reason_chars // self.TICK != before:
+                print(f"    … thinking ({self.reason_chars:,} chars)",
+                      file=sys.stderr, flush=True)
+        elif kind == "content":
+            self.content_chars += len(txt)
+            if self.content_chars >= self._next_tick:
+                while self.content_chars >= self._next_tick:
+                    self._next_tick += self.TICK
+                print(f"    … answer ({self.content_chars:,} chars)",
+                      file=sys.stderr, flush=True)
 
     def finish(self) -> None:
-        if self.content_started:
-            print(file=sys.stderr, flush=True)
+        if self.content_chars and not self._done:
+            self._done = True
+            print(f"    ✓ answer ready ({self.content_chars:,} chars)",
+                  file=sys.stderr, flush=True)
 
 
 def _make_stream_factory():
@@ -445,6 +459,12 @@ def _make_stream_factory():
         current[0] = _Streamer(label)
         return current[0].cb
 
+    def finish() -> None:
+        if current[0] is not None:
+            current[0].finish()
+            current[0] = None
+
+    make.finish = finish  # type: ignore[attr-defined]
     return make
 
 
@@ -552,7 +572,8 @@ def _render_markdown(ctx: RunContext) -> str:
                   deep_used=ctx.deep_used, source_text=ctx.source_text,
                   srcmap_version=ctx.srcmap_version, scan_used=bool(ctx.scan_text),
                   scan_text=ctx.scan_text, changes_text=ctx.changes_text,
-                  matrix_text=ctx.matrix_text)
+                  matrix_text=ctx.matrix_text,
+                  prefetch_text=ctx.prefetch_text)
 
 
 def _plugin_name(fn) -> str:
@@ -797,6 +818,10 @@ def _run_cli(argv: list[str] | None = None) -> int:
         if ctx.executor is not None:
             ctx.executor.close()
 
+    # close the live progress lines before the final report is printed
+    finish_stream = getattr(ctx.make_stream, "finish", None)
+    if callable(finish_stream):
+        finish_stream()
     # evidence verification is core and mandatory; then optional post plugins
     if isinstance(ctx.result, dict):
         if ctx.facts:
@@ -846,6 +871,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
                 print("warning: brief renderer failed; printing the full report",
                       file=sys.stderr)
                 text = _render_markdown(ctx)
+        if use_color:
+            print(ansi_legend())
         print(apply_ansi(text) if use_color else text)
     elif args.output:
         report = _render_markdown(ctx)
@@ -854,6 +881,8 @@ def _run_cli(argv: list[str] | None = None) -> int:
         print(f"report written to {args.output}", file=sys.stderr)
     elif not args.html:
         report = _render_markdown(ctx)
+        if use_color:
+            print(ansi_legend())
         print(apply_ansi(report) if use_color else report)
 
     if args.html:
