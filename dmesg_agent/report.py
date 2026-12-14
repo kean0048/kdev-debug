@@ -334,9 +334,11 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
                 for s in steps:
                     out.append(f"  - {s}")
             # 4) additional evidence collected specifically for this issue
-            collected = (f.get("deep_dive") or {}).get("collected") or []
+            dd = f.get("deep_dive") or {}
+            collected = dd.get("collected") or []
             if collected:
-                out.extend(_collected_block(collected, "this issue"))
+                out.extend(_collected_block(collected, "this issue",
+                                            notes=dd.get("command_notes")))
             out.append("")
     else:
         out.append("## No confirmed issues\n")
@@ -368,7 +370,8 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
                 out.append(f"- Deep verification: {icon} — {ddv.get('reason', '')}")
             collected = ddv.get("collected") or []
             if collected:
-                out.extend(_collected_block(collected, "this open question"))
+                out.extend(_collected_block(collected, "this open question",
+                                            notes=ddv.get("command_notes")))
             out.append("")
 
     dismissed = [d for d in (result.get("dismissed_concerns") or []) if isinstance(d, dict)]
@@ -380,9 +383,11 @@ def render(result: dict | None, bundle: RawBundle, summary: VerifySummary,
             tag = "(dismissed by deep verification)" if d.get("deep_dismissed") else ""
             out.append(f"- {mark} {d.get('title', '')}{tag}: {d.get('why_not_a_problem', '')}"
                        f"\n  - Counter-evidence: `{_esc(d.get('counter_evidence_quote', ''))[:120]}`")
-            collected = (d.get("deep_dive") or {}).get("collected") or []
+            dd = d.get("deep_dive") or {}
+            collected = dd.get("collected") or []
             if collected:
-                out.extend(_collected_block(collected, "this dismissed signal"))
+                out.extend(_collected_block(collected, "this dismissed signal",
+                                            notes=dd.get("command_notes")))
         for n in non_issues:
             out.append(f"- {n}")
         out.append("")
@@ -768,21 +773,32 @@ def _memory_appendix(out: list[str], result: dict) -> None:
     out.append("")
 
 
-def _collected_block(collected: list, subject: str) -> list[str]:
-    """Commands run for one issue, with purpose and output (markdown lines)."""
+def _collected_block(collected: list, subject: str,
+                     notes: list | None = None) -> list[str]:
+    """Commands run for one issue, with purpose, output and the model's
+    interpretation of that output (markdown lines)."""
+    by_cmd = {str(n.get("cmd", "")): n for n in (notes or []) if isinstance(n, dict)}
     out = ["- **Additional evidence (commands collected for %s):**" % subject]
     for ev in collected:
         status = {"ok": "✅", "skipped": "⏭", "empty": "∅"}.get(ev.get("status", "ok"), "•")
-        out.append(f"\n{status} `$ {ev.get('cmd', '')}`")
+        cmd = ev.get("cmd", "")
+        out.append(f"\n{status} `$ {cmd}`")
         if ev.get("why"):
             out.append(f"- Purpose: {ev.get('why', '')}")
-        if ev.get("output"):
+        note = by_cmd.get(str(cmd))
+        if note and note.get("finding"):
+            st = note.get("status", "")
+            tag = f" [{st}]" if st else ""
+            out.append(f"- Meaning for this issue{tag}: {note['finding']}")
+        if ev.get("output") and ev.get("status", "ok") == "ok":
             body = ev["output"]
             if not body.startswith("("):
                 body = "\n".join(body.splitlines()[:15])
             out.append("```text")
             out.append(body)
             out.append("```")
+        else:
+            out.append("- Result: no output / skipped (inconclusive for this command)")
     out.append("")
     return out
 

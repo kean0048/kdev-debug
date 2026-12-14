@@ -36,7 +36,22 @@ MAX_TEMPLATE_LEN = 160
 _MIN_LETTERS = 6
 
 
+try:
+    from . import _fast as _fast_mod
+except Exception:  # extension not built: pure-Python path still works
+    _fast_mod = None
+
+
 def normalize_template(line: str) -> str:
+    """Mask volatile parts of one log line; '' when the line is not a message."""
+    if _fast_mod is not None and isinstance(line, str):
+        fast = _fast_mod.normalize_template(line)
+        if fast is not None:
+            return fast
+    return _normalize_template_py(line)
+
+
+def _normalize_template_py(line: str) -> str:
     """Mask volatile parts of one log line; '' when the line is not a message."""
     text = (line or "").strip()
     if not text:

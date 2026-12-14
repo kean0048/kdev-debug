@@ -20,6 +20,14 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   summary, each finding's `[severity] title`, root-cause hypothesis, verdicts
   — and validation retries state why. `--quiet` suppresses all analysis
   progress and prints only the final report.
+- **AI selects deep-verification checks.** Deep collection is no longer
+  routed by keyword matching on the concern text: an LLM planner reads the
+  issue (title/subsystem/signal/hypothesis/question + previous verdict gap)
+  and the catalog of whitelisted checks (id, subsystem, purpose) and returns
+  the ids that answer THIS issue (max 3; unknown ids rejected; commands still
+  come only from the whitelist). The previous verdict's stated gap drives the
+  next round's plan; deterministic subsystem routing remains only as a
+  fallback when the planner is unavailable or returns invalid JSON.
 - **Per-issue report structure.** Each confirmed issue now reads in a fixed
   order: level/severity → how it was found (verbatim evidence table) →
   analysis (root-cause hypothesis, attribution, causal chain) → conclusion
@@ -124,6 +132,27 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   captured topology path.
 
 ### Added
+
+- **C accelerator (first step of the gradual C migration).** `dmesg_agent/_fast.c`
+  is a small setuptools C extension (built by `pip install -e .`; pure-Python
+  fallback when unavailable) implementing `normalize_template` and
+  `normalize_log_line`. Measured 4x faster (31.7ms -> 7.7ms for 2000 lines) with
+  exact parity on 2172 real log lines; non-ASCII input falls back to Python.
+  Next measured hotspots for C: known-issue row scoring (~0.22-0.34s per
+  diagnosis, dominated by parsing JSON arrays of 32k rows), triage signature
+  scanning (~0.18s/2000 lines), fingerprint/tokenization.
+
+- **Kernel git history as known-issue knowledge.** `dmesg-agent learn
+  --git-history PATH` distills recent fix commits (`Fixes:` or
+  `Reported-by: syzbot`, non-merge, defect subject/body) from a kernel git
+  tree deterministically: subject/symptom, first description paragraph as
+  root cause, the fix commit, its first release tag (`fix.upgrade_to`), and
+  log-like lines as verbatim snippets/templates. No LLM, no network.
+  `srcmap.release_tag_map()` resolves thousands of commits to releases in one
+  pass. On the local tree since 2024-11-01 this added 30k records (including
+  syzbot-reported fixes without a Fixes trailer), all with root cause + fix
+  commit + release tag; `evals/kb_audit.py` useful-recall
+  rose 0.677 -> 0.806.
 
 - **High-value known-issue backfill: versions, root causes, fix commits.**
   `learn --backfill-versions --kernel-src PATH` resolves stored fix commits to

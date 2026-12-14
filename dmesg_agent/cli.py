@@ -422,8 +422,12 @@ class _Log:
 
 
 _STREAM_KV_RE = re.compile(
-    r'"(summary|title|severity|root_cause_hypothesis|updated_root_cause|'
-    r'hypothesis|verdict|reason)":\s*"((?:[^"\\]|\\.)*)"')
+    r'"(summary)":\s*"((?:[^"\\]|\\.)*)"')
+_ISSUE_ARRAYS = {
+    "findings": "finding",
+    "inconclusive_concerns": "open",
+    "dismissed_concerns": "dismissed",
+}
 
 
 def _clip_progress(text: str, limit: int = 140) -> str:
@@ -431,27 +435,44 @@ def _clip_progress(text: str, limit: int = 140) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-class _Streamer:
-    """Meaningful live progress on stderr, parsed from the JSON stream.
+def _progress_evidence_lines(evidence, indent: str = "    ") -> list[str]:
+    out: list[str] = []
+    if not isinstance(evidence, list):
+        return out
+    for ev in evidence:
+        if not isinstance(ev, dict):
+            continue
+        line = ev.get("line", "?")
+        quote = _clip_progress(ev.get("quote", ""), 110)
+        why = _clip_progress(ev.get("why", ""), 70)
+        tail = f" — {why}" if why else ""
+        out.append(f"{indent}• line {line}: \"{quote}\"{tail}")
+    return out
 
-    The answer is JSON rendered into the report; echoing it raw is noise, and
-    bare character counts are useless. Instead, completed JSON fields are
-    surfaced as they arrive: the summary, each finding's severity + title,
-    its root-cause hypothesis, and deep-verification verdicts/reasons — so the
-    user can follow and judge the analysis while it is still running.
+
+class _Streamer:
+    """Full per-issue live output on stderr, parsed from the JSON stream.
+
+    As soon as the model finishes one issue object (a finding / open question
+    / dismissed signal) it is printed in full — level, how it was found
+    (evidence), analysis, conclusion, next actions — instead of waiting for
+    the whole answer. A completed deep-verification verdict prints the same
+    way. Completed items are de-duplicated across retry passes.
     """
     TICK = 4000
 
-    def __init__(self, label: str, quiet: bool = False):
+    def __init__(self, label: str, quiet: bool = False,
+                 seen: set[str] | None = None):
         self.label = label
         self.quiet = quiet
+        self._seen = seen if seen is not None else set()
         self.reason_chars = 0
         self.content_chars = 0
         self.content = ""
         self._scan_pos = 0
-        self._pending_title = ""
-        self._pending_verdict = ""
         self._summary_done = False
+        self._array_state: dict[str, list[int]] = {}
+        self._verdict_done = False
         self._done = False
         self._t0 = time.monotonic()
         if not quiet:
@@ -461,43 +482,134 @@ class _Streamer:
         if not self.quiet:
             print(f"    {text}", file=sys.stderr, flush=True)
 
+    def _emit_once(self, text: str) -> bool:
+        if text in self._seen:
+            return False
+        self._seen.add(text)
+        self._emit(text)
+        return True
+
     def _handle_kv(self, key: str, raw_value: str) -> None:
         try:
             value = json.loads(f'"{raw_value}"')
         except (ValueError, TypeError):
             value = raw_value
-        if not isinstance(value, str) or not value.strip():
+        if key == "summary" and isinstance(value, str) and value.strip() \
+                and not self._summary_done:
+            self._summary_done = True
+            line = f"summary: {_clip_progress(value)}"
+            if not self._emit_once(line):
+                self._emit_once("summary: (same as previous pass)")
+
+    def _emit_issue(self, kind: str, obj: dict) -> None:
+        title = str(obj.get("title", "")).strip() or "(untitled)"
+        key = f"issue:{kind}:{title}"
+        if key in self._seen:
             return
-        if key == "summary":
-            if not self._summary_done:
-                self._summary_done = True
-                self._emit(f"summary: {_clip_progress(value)}")
-        elif key == "title":
-            if self._pending_title:
-                self._emit(f"• {_clip_progress(self._pending_title, 100)}")
-            self._pending_title = value
-        elif key == "severity":
-            sev = value.lower()
-            if self._pending_title:
-                self._emit(f"• [{sev}] {_clip_progress(self._pending_title, 100)}")
-                self._pending_title = ""
-            else:
-                self._emit(f"• severity: {sev}")
-        elif key in ("root_cause_hypothesis", "updated_root_cause"):
-            self._emit(f"  ↳ root cause: {_clip_progress(value)}")
-        elif key == "hypothesis":
-            if self._pending_title:
-                self._emit(f"• {_clip_progress(self._pending_title, 100)}")
-                self._pending_title = ""
-            self._emit(f"  ↳ hypothesis: {_clip_progress(value)}")
-        elif key == "verdict":
-            self._pending_verdict = value
-        elif key == "reason":
-            if self._pending_verdict:
-                self._emit(f"verdict: {self._pending_verdict} — {_clip_progress(value)}")
-                self._pending_verdict = ""
-            else:
-                self._emit(f"reason: {_clip_progress(value)}")
+        self._seen.add(key)
+        lines: list[str] = []
+        if kind == "finding":
+            sev = str(obj.get("severity", "?")).lower()
+            lines.append(f"• [{sev}] {_clip_progress(title, 100)}")
+            if obj.get("subsystem"):
+                lines.append(f"  subsystem: {obj['subsystem']}")
+            ev = _progress_evidence_lines(obj.get("evidence"))
+            if ev:
+                lines.append("  how it was found (evidence):")
+                lines.extend(ev)
+            if obj.get("root_cause_hypothesis"):
+                lines.append(f"  root cause: {_clip_progress(obj['root_cause_hypothesis'])}")
+            if obj.get("causal_chain"):
+                lines.append(f"  causal chain: {_clip_progress(obj['causal_chain'])}")
+            if obj.get("severity_explanation"):
+                lines.append(f"  conclusion: {_clip_progress(obj['severity_explanation'])}")
+            steps = [str(x).strip() for x in (obj.get("next_steps") or [])
+                     if str(x).strip()]
+            if steps:
+                lines.append("  next actions:")
+                lines.extend(f"    - {_clip_progress(x, 120)}" for x in steps)
+        elif kind == "open":
+            est = str(obj.get("estimated_severity", "")).lower()
+            tag = f"open/{est}" if est else "open"
+            lines.append(f"• [{tag}] {_clip_progress(title, 100)}")
+            if obj.get("subsystem"):
+                lines.append(f"  subsystem: {obj['subsystem']}")
+            if obj.get("signal_reason"):
+                lines.append(f"  signal: {_clip_progress(obj['signal_reason'])}")
+            ev = _progress_evidence_lines(obj.get("evidence"))
+            if ev:
+                lines.append("  how it was found (evidence):")
+                lines.extend(ev)
+            if obj.get("hypothesis"):
+                lines.append(f"  hypothesis: {_clip_progress(obj['hypothesis'])}")
+            if obj.get("verification_question"):
+                lines.append(f"  needed to verify: "
+                             f"{_clip_progress(obj['verification_question'])}")
+        else:  # dismissed
+            lines.append(f"• [dismissed] {_clip_progress(title, 100)}")
+            if obj.get("why_not_a_problem"):
+                lines.append(f"  why benign: {_clip_progress(obj['why_not_a_problem'])}")
+            if obj.get("counter_evidence_quote"):
+                lines.append(f"  counter-evidence: "
+                             f"\"{_clip_progress(obj['counter_evidence_quote'], 120)}\"")
+        for line in lines:
+            self._emit(line)
+
+    def _emit_verdict(self, obj: dict) -> None:
+        verdict = str(obj.get("verdict", "?"))
+        reason = _clip_progress(obj.get("reason", ""), 160)
+        key = f"verdict:{verdict}:{reason}"
+        if key in self._seen:
+            return
+        self._seen.add(key)
+        self._emit(f"verdict: {verdict} — {reason}")
+        if obj.get("updated_root_cause"):
+            self._emit(f"  root cause: {_clip_progress(obj['updated_root_cause'])}")
+        if obj.get("updated_severity"):
+            self._emit(f"  severity: {obj['updated_severity']}")
+        steps = [str(x).strip() for x in (obj.get("next_steps") or [])
+                 if str(x).strip()]
+        if steps:
+            self._emit("  next actions: " + "; ".join(_clip_progress(x, 90) for x in steps))
+        ev = _progress_evidence_lines(obj.get("evidence"))
+        if ev:
+            self._emit("  evidence:")
+            for line in ev:
+                self._emit(line.strip())
+
+    def _scan_complete_objects(self) -> None:
+        for array_key, kind in _ISSUE_ARRAYS.items():
+            state = self._array_state.get(array_key)
+            if state is None:
+                m = re.search(rf'"{array_key}"\s*:\s*\[', self.content)
+                if not m:
+                    continue
+                state = self._array_state[array_key] = [m.end()]
+            cursor = state[0]
+            while True:
+                n = len(self.content)
+                while cursor < n and self.content[cursor] in " \t\r\n,":
+                    cursor += 1
+                if cursor >= n or self.content[cursor] != "{":
+                    break
+                try:
+                    obj, end = json.JSONDecoder().raw_decode(self.content, cursor)
+                except json.JSONDecodeError:
+                    break
+                cursor = end
+                if isinstance(obj, dict):
+                    self._emit_issue(kind, obj)
+            state[0] = cursor
+        if not self._verdict_done:
+            start = self.content.find("{")
+            if start >= 0:
+                try:
+                    obj, _end = json.JSONDecoder().raw_decode(self.content, start)
+                except json.JSONDecodeError:
+                    obj = None
+                if isinstance(obj, dict) and "verdict" in obj:
+                    self._verdict_done = True
+                    self._emit_verdict(obj)
 
     def cb(self, part: tuple[str, str]) -> None:
         if self.quiet:
@@ -516,16 +628,11 @@ class _Streamer:
                     continue
                 self._scan_pos = m.end()
                 self._handle_kv(m.group(1), m.group(2))
+            self._scan_complete_objects()
 
     def finish(self) -> None:
         if self.quiet:
             return
-        if self._pending_title:
-            self._emit(f"• {_clip_progress(self._pending_title, 100)}")
-            self._pending_title = ""
-        if self._pending_verdict:
-            self._emit(f"verdict: {self._pending_verdict}")
-            self._pending_verdict = ""
         if self.content_chars and not self._done:
             self._done = True
             took = time.monotonic() - self._t0
@@ -534,11 +641,12 @@ class _Streamer:
 
 def _make_stream_factory(quiet: bool = False):
     current: list[_Streamer | None] = [None]
+    seen: set[str] = set()  # semantic lines already shown across retry passes
 
     def make(label: str):
         if current[0] is not None:
             current[0].finish()
-        current[0] = _Streamer(label, quiet=quiet)
+        current[0] = _Streamer(label, quiet=quiet, seen=seen)
         return current[0].cb
 
     def finish() -> None:

@@ -52,7 +52,17 @@ def commit_claims(finding: dict) -> list[str]:
     return found
 
 
+try:
+    from . import _fast as _fast_mod
+except Exception:  # extension not built: pure-Python path still works
+    _fast_mod = None
+
+
 def normalize(line: str) -> str:
+    if _fast_mod is not None and isinstance(line, str):
+        fast = _fast_mod.normalize_log_line(line)
+        if fast is not None:
+            return fast
     line = _TS_RE.sub("", line)
     return " ".join(line.split()).casefold()
 

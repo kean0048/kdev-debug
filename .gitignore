@@ -13,3 +13,6 @@ nv-report.html
 nv-report.md
 report.md
 thread.mbox.gz
+
+# compiled C accelerator
+*.so
