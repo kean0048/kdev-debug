@@ -16,3 +16,6 @@ thread.mbox.gz
 
 # compiled C accelerator
 *.so
+
+# setuptools build artifacts
+build/

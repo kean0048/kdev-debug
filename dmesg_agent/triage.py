@@ -7,6 +7,11 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 
+try:
+    from . import _fast as _fast_mod
+except Exception:  # extension not built: pure-Python path still works
+    _fast_mod = None
+
 CONTEXT = 3  # lines of context kept around each hit
 
 
@@ -95,6 +100,97 @@ SUPPRESS: dict[str, re.Pattern] = {
 }
 
 
+# Required substrings per signature: ANY match of a signature's regex must
+# contain at least one of these (lowercase, case-insensitive). This is a
+# conservative superset gate — it can admit lines that then fail the regex,
+# but it must never reject a line the regex would match. When the C extension
+# is present the scan runs there (one pass over all literals); otherwise the
+# same check runs in Python. tests/test_fast.py asserts, for every fixture
+# log, that gated match_names() equals ungated match_names().
+_SIG_LITERALS: dict[str, tuple[str, ...]] = {
+    "panic": ("kernel panic", "attempted to kill"),
+    "bug": ("bug", "oops"),
+    "call-trace": ("call trace", "stack backtrace"),
+    "fault": ("general protection fault", "kasan", "kcsan",
+              "null pointer dereference", "page fault"),
+    "lockup": ("lockup", "watchdog"),
+    "hung-task": ("blocked for more than", "hung_task", "tainted"),
+    "oom": ("out of memory: killed process", "oom-kill", "oom_reaper",
+            "memory cgroup out of memory"),
+    "segfault": ("segfault", "traps:", "fault"),
+    "fs-error": ("ext4-fs", "xfs (", "btrfs", "exfat", "vfat", "ntfs", "f2fs",
+                 "volume was not properly unmounted", "please run fsck"),
+    "io-error": ("i/o error", "blk_update_request", "critical target",
+                 "medium error", "critical write"),
+    "nvme": ("nvme",),
+    "ata": ("ata",),
+    "mce": ("mce", "machine check", "hardware error", "uncorrectable"),
+    "edac": ("edac",),
+    "pcie-aer": ("aer", "pcie bus error", "pcieport"),
+    "thermal": ("temperature", "thermal", "throttl", "heat"),
+    "gpu-amd": ("amdgpu", "ring ", "[drm]"),
+    "gpu-nvidia": ("xid", "nvrm", "nvidia"),
+    "gpu-nouveau": ("nouveau",),
+    "gpu-intel": ("i915",),
+    "usb": ("usb ", "xhci", "hub "),
+    "net-link": ("link is ",),
+    "nfs": ("nfs: server ",),
+    "net-ddos": ("possible syn flooding", "tcp: request_sock"),
+    "security": ("audit:", "apparmor", "avc:"),
+    "firmware": ("firmware load", "failed to load", "no suitable firmware found",
+                 "failed to open topology file"),
+    "driver": ("driver ", "probe", "init", "timeout reading ", "bluetooth:",
+               "jedec"),
+    "power": ("suspend", "resume", "hibernate", "acpi"),
+    "lockdep": ("circular locking", "deadlock", "inconsistent lock state",
+                "already held", "trying to lock"),
+    "rcu-stall": ("rcu", "stall"),
+    "sanitizer": ("ubsan", "kfence", "use-after-free", "slab", "list",
+                  "corrupt", "refcount_t:", "bug: max_", "bug: kmap"),
+    "page-alloc": ("page allocation failure", "pageblock", "corrupted page",
+                   "bad page"),
+    "workqueue": ("workqueue",),
+    "warning": ("warning:",),
+    "systemd-failed": ("main process exited", "failed to start",
+                       "entered failed state", "failed with result"),
+    "app-crash": ("core dumped", "aborted", "assertion", "double free",
+                  "corrupted"),
+    "disk-space": ("no space left on device", "enospc", "write failed"),
+}
+# GENERIC_LEVEL word screen: every word-boundary match contains one of these.
+_GENERIC_LITERALS: tuple[str, ...] = (
+    "err", "fail", "fault", "crit", "alert", "emerg", "panic")
+
+_SIG_INDEX = {name: i for i, (name, _) in enumerate(SIGNATURES)}
+_MISSING_LITERALS = sorted(set(_SIG_INDEX) - set(_SIG_LITERALS))
+if _MISSING_LITERALS:
+    raise RuntimeError(
+        "SIGNATURES entries without _SIG_LITERALS annotations: "
+        + ", ".join(_MISSING_LITERALS))
+_ALL_SIGS: list[int] = list(range(len(SIGNATURES)))
+_PREFILTER: list[tuple[int, tuple[str, ...]]] = [
+    (idx, _SIG_LITERALS[name]) for name, idx in _SIG_INDEX.items()
+    if name in _SIG_LITERALS
+]
+if _fast_mod is not None:
+    _fast_mod.triage_prepare(_PREFILTER, _GENERIC_LITERALS)
+
+
+def _candidates_py(line: str) -> list[int]:
+    """Python-side superset prefilter (same contract as the C scan)."""
+    if not line.isascii():
+        return _ALL_SIGS
+    low = line.lower()
+    return [idx for idx, lits in _PREFILTER if any(lit in low for lit in lits)]
+
+
+def _match_names_ungated(line: str) -> list[str]:
+    """Full 36-regex pass: the reference the prefilter must never contradict."""
+    return [name for name, pat in SIGNATURES
+            if pat.search(line)
+            and not (name in SUPPRESS and SUPPRESS[name].search(line))]
+
+
 def match_names(line: str) -> list[str]:
     """Signature names this line triggers, after known-benign suppression.
 
@@ -102,9 +198,28 @@ def match_names(line: str) -> list[str]:
     cross-version matrix) must go through here, or a suppressed line would
     count as a fault in one table and not in another.
     """
-    return [name for name, pat in SIGNATURES
-            if pat.search(line)
-            and not (name in SUPPRESS and SUPPRESS[name].search(line))]
+    if _fast_mod is not None:
+        scan = _fast_mod.triage_scan(line)
+        cands: list[int] | tuple[int, ...] = _ALL_SIGS if scan is None else scan[0]
+    else:
+        cands = _candidates_py(line)
+    names: list[str] = []
+    for idx in cands:
+        name, pat = SIGNATURES[idx]
+        if pat.search(line) and not (name in SUPPRESS and SUPPRESS[name].search(line)):
+            names.append(name)
+    return names
+
+
+def _generic_hit(line: str) -> bool:
+    """GENERIC_LEVEL screen with the same literal prefilter contract."""
+    if _fast_mod is not None:
+        scan = _fast_mod.triage_scan(line)
+        if scan is not None and not scan[1]:
+            return False
+    elif line.isascii() and not any(lit in line.lower() for lit in _GENERIC_LITERALS):
+        return False
+    return bool(GENERIC_LEVEL.search(line))
 
 # Signals the analysis must address once triage selects them: name -> keywords
 # that show the model dealt with the signal somewhere (a finding, an
@@ -203,7 +318,7 @@ def find_blocks(lines: list[str]) -> list[Block]:
     if not intervals:
         # fallback: coarse level-word screen; if still nothing, hand the whole log to the model
         for i, line in enumerate(lines):
-            if GENERIC_LEVEL.search(line):
+            if _generic_hit(line):
                 _push(intervals, max(0, i - CONTEXT), min(len(lines) - 1, i + CONTEXT), ["level-keyword"])
     if not intervals:
         return [Block(start=1, end=len(lines), names=["whole-log"])]

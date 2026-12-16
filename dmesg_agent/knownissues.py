@@ -31,6 +31,23 @@ from .paths import data_dir
 from .playbooks import SIGNATURE_TO_SUBSYSTEM, subsystems_from_text
 from .templates import template_similarity, templates_from_lines
 
+try:
+    from . import _fast as _fast_mod
+except Exception:  # extension not built: pure-Python scan still works
+    _fast_mod = None
+# Bound so tests can force the pure-Python scan for parity checking.
+_gate_fast = _fast_mod.kb_gate if _fast_mod is not None else None
+
+# Column orders for search_multi: the scan SELECT feeds the C gate (cheap
+# columns only), the candidate SELECT feeds the scoring output.
+_SCAN_COLS = ("id", "subsystem", "fault_class", "fingerprint",
+              "tokens_json", "templates_json", "version_tag")
+_FULL_COLS = ("id", "source", "source_id", "subsystem", "fault_class",
+              "fingerprint", "tokens_json", "templates_json", "title",
+              "symptom", "root_cause", "fix_json", "confidence", "extracted",
+              "source_date", "version_tag", "status", "ingested_at",
+              "urls_json", "log_snippets_json")
+
 MAX_TOKENS = 40
 TITLE_LEN = 140
 ROOT_CAUSE_LEN = 200
@@ -254,6 +271,9 @@ class KnownIssueStore:
         self._conn = sqlite3.connect(str(self.db_path), timeout=30)
         self._batch_depth = 0
         self._conn.row_factory = sqlite3.Row
+        # dedicated scan connection: bytes text_factory lets the C gate read
+        # gate columns zero-copy; row tuples only, never handed to callers
+        self._scan_conn: sqlite3.Connection | None = None
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.executescript(_SCHEMA)
         cols = {row[1] for row in self._conn.execute(
@@ -286,6 +306,9 @@ class KnownIssueStore:
             pass
 
     def close(self) -> None:
+        if self._scan_conn is not None:
+            self._scan_conn.close()
+            self._scan_conn = None
         self._conn.close()
 
     def __enter__(self):
@@ -522,22 +545,55 @@ class KnownIssueStore:
                 bool(q.get("has_dev")) or bool(q.get("has_codes")),
             ))
         now_year = datetime.now(timezone.utc).year
-        rows = self._conn.execute(
-            "SELECT id, source, source_id, subsystem, fault_class, "
-            "fingerprint, tokens_json, templates_json, title, symptom, "
-            "root_cause, fix_json, "
-            "confidence, extracted, source_date, version_tag, "
-            "status, ingested_at FROM known_issues ORDER BY id DESC").fetchall()
+        # Two-phase scan: read ONLY the cheap gate columns for every row, let
+        # the C gate decide which rows could possibly pass, then re-fetch the
+        # full record (text fields + blobs) for those few candidates. The
+        # Python pass below re-applies the full gate itself, so results are
+        # identical with or without the extension (tests/test_fast.py parity).
+        if self._scan_conn is None:
+            scan = self._scan_conn = sqlite3.connect(str(self.db_path), timeout=30)
+            scan.row_factory = None
+            scan.text_factory = bytes  # C gate reads these zero-copy
+        scan_rows = self._scan_conn.execute(
+            "SELECT " + ", ".join(_SCAN_COLS) +
+            " FROM known_issues ORDER BY id DESC").fetchall()
+        if _gate_fast is not None and parsed:
+            gate_queries = [
+                (fp, tuple(cls), tuple(sub), tuple(toks), tuple(tpls))
+                for _tag, fp, cls, sub, toks, tpls, _hl, _hd in parsed]
+            try:
+                cand_idx = _gate_fast(
+                    scan_rows, gate_queries, version_filter,
+                    _SCAN_COLS.index("subsystem"), _SCAN_COLS.index("fault_class"),
+                    _SCAN_COLS.index("fingerprint"), _SCAN_COLS.index("tokens_json"),
+                    _SCAN_COLS.index("templates_json"), _SCAN_COLS.index("version_tag"))
+            except Exception:
+                cand_idx = range(len(scan_rows))
+        else:
+            cand_idx = range(len(scan_rows))
+        if not cand_idx:
+            return []
+        cand_ids = [scan_rows[i][0] for i in cand_idx]
+        rows: list[tuple] = []
+        for k in range(0, len(cand_ids), 900):  # stay under SQLITE_MAX_VARIABLES
+            chunk = cand_ids[k:k + 900]
+            rows.extend(self._conn.execute(
+                "SELECT " + ", ".join(_FULL_COLS) + " FROM known_issues WHERE id IN ("
+                + ",".join("?" * len(chunk)) + ")", chunk).fetchall())
         best: dict[int, dict] = {}
         for row in rows:
+            (row_id, source, source_id, subsystem, fault_class, row_fp,
+             tokens_json, templates_json, title, symptom, root_cause,
+             fix_json, confidence, extracted, source_date, row_version,
+             status, ingested_at, urls_json, snippets_json) = row
             # Versioned documentation (e.g. RHEL known/fixed issues) is only
             # eligible for an exact product-version match. Never mix 10.2 with
             # 10.3, and never inject versioned docs when the version is unknown.
-            if row["version_tag"] and row["version_tag"] != version_filter:
+            if row_version and row_version != version_filter:
                 continue
-            row_token_list = json.loads(row["tokens_json"])
+            row_token_list = json.loads(tokens_json)
             row_tokens = set(row_token_list)
-            row_templates = json.loads(row["templates_json"] or "[]")
+            row_templates = json.loads(templates_json or "[]")
             fix = None  # parsed on the first matching query only
             top = None  # (score, sim, why, tag)
             for tag, fingerprint, q_classes, q_subs, q_tokens, q_templates, \
@@ -545,10 +601,10 @@ class KnownIssueStore:
                 inter = len(q_tokens & row_tokens)
                 union = len(q_tokens) + len(row_tokens) - inter
                 sim = inter / union if inter and union else 0.0
-                exact = bool(fingerprint) and row["fingerprint"] == fingerprint
+                exact = bool(fingerprint) and row_fp == fingerprint
                 tsim, template_hit = template_similarity(q_templates, row_templates)
-                same_class = row["fault_class"] in q_classes
-                same_sub = row["subsystem"] in q_subs
+                same_class = fault_class in q_classes
+                same_sub = subsystem in q_subs
                 # A bare subsystem overlap is too weak, but with some token
                 # overlap it is still a plausible lead. An exact message
                 # template is the strongest same-failure signal there is.
@@ -556,7 +612,7 @@ class KnownIssueStore:
                         or (same_sub and sim >= 0.15)):
                     continue
                 if fix is None:
-                    fix = json.loads(row["fix_json"])
+                    fix = json.loads(fix_json)
                 score = w["base"]
                 why: list[str] = []
                 if template_hit:
@@ -568,7 +624,7 @@ class KnownIssueStore:
                     why.append("exact fingerprint")
                 if same_class:
                     score += w["same_fault_class"]
-                    why.append(f"same fault class ({row['fault_class']})")
+                    why.append(f"same fault class ({fault_class})")
                 if same_sub:
                     score += w["same_subsystem"]
                     why.append("same subsystem")
@@ -584,25 +640,23 @@ class KnownIssueStore:
                 if fix.get("commit"):
                     score += w["fix_pointer"]
                     why.append("known fix commit")
-                if row["version_tag"]:
-                    why.append(f"version {row['version_tag']}")
-                if row["status"] == "fixed":
+                if row_version:
+                    why.append(f"version {row_version}")
+                if status == "fixed":
                     score += w["fixed_bug"]
                     why.append("fixed issue")
-                title_lower = str(row["title"]).lower().lstrip()
+                title_lower = str(title).lower().lstrip()
                 if title_lower.startswith(("[patch", "re: [patch")):
                     score += w["patch"]
                     why.append("patch")
-                source = str(row["source"])
                 if source.startswith(("bugzilla:", "gitlab:", "redhat-docs")) \
                         or source == "launchpad":
                     score += w["tracker_report"]
                     why.append("tracker/doc report")
-                date_text = row["source_date"]
                 try:
                     age = max(0,
                               now_year
-                              - datetime.fromisoformat(date_text).year)
+                              - datetime.fromisoformat(source_date).year)
                     freshness = max(0.0, 1.0 - age / 5.0)
                 except (TypeError, ValueError):
                     freshness = 0.0
@@ -614,9 +668,11 @@ class KnownIssueStore:
             if top is None:
                 continue
             score, sim, why, tag = top
-            d = dict(row)
+            d = dict(zip(_FULL_COLS, row, strict=True))
             d.pop("tokens_json")
             d.pop("fix_json")
+            d["urls"] = json.loads(urls_json)
+            d["log_snippets"] = json.loads(snippets_json)
             d["tokens"] = row_token_list
             d["templates"] = row_templates
             d["fix"] = fix
@@ -625,21 +681,7 @@ class KnownIssueStore:
             d["match"] = ", ".join(why)
             if tag:
                 d["block"] = tag
-            best[row["id"]] = d
-        # The bulky blobs (urls, log snippets) are only needed for the few
-        # rows that matched: fetch them in one go instead of every row.
-        if best:
-            ids = list(best)
-            placeholders = ",".join("?" * len(ids))
-            for r in self._conn.execute(
-                    "SELECT id, urls_json, log_snippets_json FROM known_issues "
-                    f"WHERE id IN ({placeholders})", ids):
-                best[r["id"]]["urls"] = json.loads(r["urls_json"])
-                best[r["id"]]["log_snippets"] = json.loads(
-                    r["log_snippets_json"])
-            for d in best.values():
-                d.setdefault("urls", [])
-                d.setdefault("log_snippets", [])
+            best[row_id] = d
         out = sorted(best.values(), key=lambda d: (d["score"], d["id"]),
                      reverse=True)
         return out[:max(1, limit)]

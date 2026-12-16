@@ -310,11 +310,589 @@ static PyObject *fast_normalize_log_line(PyObject *self, PyObject *arg) {
     return res;
 }
 
+/* ------------------------------------------------------------------ */
+/* KB recall gate: one pass over every row, deciding which (row) could */
+/* pass search_multi's cheap-similarity gate. Rows the C parser cannot */
+/* handle are reported as candidates too, so the Python pass that     */
+/* re-scores candidates keeps exact parity.                           */
+/* ------------------------------------------------------------------ */
+
+typedef struct { const char *p; size_t n; } Slice;
+
+static int slice_cmp(const void *a, const void *b) {
+    const Slice *x = (const Slice *)a, *y = (const Slice *)b;
+    size_t m = x->n < y->n ? x->n : y->n;
+    int c = memcmp(x->p, y->p, m);
+    if (c) return c;
+    return (x->n > y->n) - (x->n < y->n);
+}
+
+static size_t slice_unique_sorted(Slice *arr, size_t count) {
+    if (count < 2) return count;
+    qsort(arr, count, sizeof(Slice), slice_cmp);
+    size_t u = 1;
+    for (size_t i = 1; i < count; i++)
+        if (slice_cmp(&arr[i], &arr[u - 1]) != 0) arr[u++] = arr[i];
+    return u;
+}
+
+/* Stored token/template arrays are written sorted, so most rows need only a
+ * linear pass (also dedupes); qsort only when a row violates the order. */
+static size_t slice_normalize(Slice *arr, size_t count) {
+    if (count < 2) return count;
+    int sorted = 1;
+    for (size_t i = 1; i < count; i++) {
+        if (slice_cmp(&arr[i], &arr[i - 1]) < 0) { sorted = 0; break; }
+    }
+    if (!sorted) return slice_unique_sorted(arr, count);
+    size_t u = 1;
+    for (size_t i = 1; i < count; i++)
+        if (slice_cmp(&arr[i], &arr[u - 1]) != 0) arr[u++] = arr[i];
+    return u;
+}
+
+
+/* Parse a JSON array of strings ("a","b"). -1 on anything else (numbers,
+ * \u escapes, malformed): caller must fall back to the Python path.
+ * -2 on allocation failure.
+ *
+ * Escape-free elements are returned as zero-copy slices into `s` itself (the
+ * sqlite text buffer lives for the whole call); only escaped elements are
+ * materialized into `pool`, which is reset by the caller per row. */
+static int parse_str_array(const char *s, size_t n, Buf *pool,
+                           Slice *out, size_t max_out, size_t *count) {
+    size_t i = 0;
+    *count = 0;
+    while (i < n && isspace((unsigned char)s[i])) i++;
+    if (i >= n || s[i] != '[') return -1;
+    i++;
+    int seen = 0;
+    for (;;) {
+        while (i < n && isspace((unsigned char)s[i])) i++;
+        if (i >= n) return -1;
+        if (s[i] == ']') { i++; break; }
+        if (seen) {
+            if (s[i] != ',') return -1;
+            i++;
+            while (i < n && isspace((unsigned char)s[i])) i++;
+        }
+        if (i >= n || s[i] != '"') return -1;
+        i++;
+        if (*count >= max_out) return -1;
+        size_t start = i;
+        size_t escaped_at = 0;  /* 0 = clean, >0 = index of the first backslash */
+        while (i < n && s[i] != '"' && s[i] != '\\') i++;
+        if (i < n && s[i] == '\\') {
+            escaped_at = i;
+            /* find the true closing quote, skipping escape pairs */
+            while (i < n) {
+                if (s[i] == '\\') { i += 2; continue; }
+                if (s[i] == '"') break;
+                i++;
+            }
+        }
+        if (i >= n || s[i] != '"') return -1;  /* unterminated */
+        size_t close = i;  /* closing quote */
+        if (!escaped_at) {
+            out[(*count)++] = (Slice){ s + start, close - start };
+        } else {
+            /* decode from escaped_at onward; prefix [start, escaped_at) is plain */
+            size_t elem_start = pool->len;
+            if (buf_add(pool, s + start, escaped_at - start) < 0) return -2;
+            size_t j = escaped_at;
+            while (j < close) {
+                if (s[j] != '\\') {
+                    size_t k = j;
+                    while (k < close && s[k] != '\\') k++;
+                    if (buf_add(pool, s + j, k - j) < 0) return -2;
+                    j = k;
+                    continue;
+                }
+                j++;
+                if (j >= close) return -1;
+                char e = s[j++];
+                const char *repl;
+                size_t rl;
+                switch (e) {
+                    case '"':  repl = "\""; rl = 1; break;
+                    case '\\': repl = "\\"; rl = 1; break;
+                    case '/':  repl = "/"; rl = 1; break;
+                    case 'b':  repl = "\b"; rl = 1; break;
+                    case 'f':  repl = "\f"; rl = 1; break;
+                    case 'n':  repl = "\n"; rl = 1; break;
+                    case 'r':  repl = "\r"; rl = 1; break;
+                    case 't':  repl = "\t"; rl = 1; break;
+                    default: return -1;  /* \u and anything exotic */
+                }
+                if (buf_add(pool, repl, rl) < 0) return -2;
+            }
+            out[(*count)++] = (Slice){ pool->buf + elem_start, pool->len - elem_start };
+        }
+        i = close + 1;  /* consume the closing quote */
+        seen = 1;
+    }
+    while (i < n && isspace((unsigned char)s[i])) i++;
+    if (i != n) return -1;
+    return 0;
+}
+
+typedef struct {
+    const char *fp; size_t fpn;
+    Slice *classes, *subs, *tokens, *templates;
+    size_t nclasses, nsubs, ntokens, ntemplates;
+    int valid;
+} KQuery;
+
+/* Borrow the bytes of tuple/list slot `idx` (bytes objects are taken
+ * zero-copy — the scan SELECT uses text_factory=bytes; str is UTF-8
+ * converted). NULL when absent or not str/bytes. *none is set when the slot
+ * holds None (legal for some columns). */
+static const char *tuple_str(PyObject *seq, Py_ssize_t idx, size_t *len, int *none) {
+    Py_ssize_t n = PySequence_Fast_GET_SIZE(seq);
+    *none = 0;
+    *len = 0;
+    if (idx < 0 || idx >= n) return NULL;
+    PyObject *o = PySequence_Fast_GET_ITEM(seq, idx);
+    if (o == Py_None) { *none = 1; return NULL; }
+    if (PyBytes_Check(o)) {
+        *len = (size_t)PyBytes_GET_SIZE(o);
+        return PyBytes_AS_STRING(o);
+    }
+    if (!PyUnicode_Check(o)) return NULL;
+    Py_ssize_t l = 0;
+    const char *u = PyUnicode_AsUTF8AndSize(o, &l);
+    if (!u) { PyErr_Clear(); return NULL; }
+    *len = (size_t)l;
+    return u;
+}
+
+/* Reserve the pool BEFORE appending: the returned slices point into
+ * pool->buf, so a realloc during the load would leave earlier slices
+ * dangling (which is exactly how the class/template gate could silently
+ * miss a match). */
+static int load_slice_array(PyObject *seq, Buf *pool, Slice **out, size_t *count) {
+    Py_ssize_t m = PySequence_Size(seq);
+    if (m < 0) return -1;
+    Slice *arr = (Slice *)PyMem_Malloc((size_t)(m ? m : 1) * sizeof(Slice));
+    if (!arr) { PyErr_NoMemory(); return -1; }
+    size_t total = 0;
+    for (Py_ssize_t i = 0; i < m; i++) {
+        PyObject *item = PySequence_GetItem(seq, i);
+        if (!item) { PyMem_Free(arr); return -1; }
+        if (!PyUnicode_Check(item)) { Py_DECREF(item); PyMem_Free(arr); return -1; }
+        Py_ssize_t len = 0;
+        if (!PyUnicode_AsUTF8AndSize(item, &len)) { Py_DECREF(item); PyMem_Free(arr); return -1; }
+        Py_DECREF(item);
+        if (len > 0) total += (size_t)len;
+    }
+    if (total && buf_reserve(pool, total) < 0) { PyMem_Free(arr); return -1; }
+    size_t k = 0;
+    for (Py_ssize_t i = 0; i < m; i++) {
+        PyObject *item = PySequence_GetItem(seq, i);
+        if (!item) { PyMem_Free(arr); return -1; }
+        Py_ssize_t len = 0;
+        const char *utf = PyUnicode_AsUTF8AndSize(item, &len);
+        Py_DECREF(item);
+        if (!utf) { PyMem_Free(arr); return -1; }
+        if (len == 0) continue;
+        if (buf_add(pool, utf, (size_t)len) < 0) { PyMem_Free(arr); return -1; }
+        arr[k++] = (Slice){ pool->buf + pool->len - (size_t)len, (size_t)len };
+    }
+    *out = arr;
+    *count = k;
+    return 0;
+}
+
+/* rows: list of tuples as selected by search_multi; queries: list of
+ * (fp, classes, subs, tokens, templates) sequences; column indices pick the
+ * needed tuple slots. Returns sorted unique candidate row indices. */
+static PyObject *fast_kb_gate(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *rows, *queries, *version;
+    Py_ssize_t c_sub, c_class, c_fp, c_tok, c_tpl, c_ver;
+    if (!PyArg_ParseTuple(args, "OOOnnnnnn", &rows, &queries, &version,
+                          &c_sub, &c_class, &c_fp, &c_tok, &c_tpl, &c_ver))
+        return NULL;
+    PyObject *row_list = PySequence_Fast(rows, "rows must be a sequence");
+    if (!row_list) return NULL;
+    PyObject *q_list = PySequence_Fast(queries, "queries must be a sequence");
+    if (!q_list) { Py_DECREF(row_list); return NULL; }
+    Py_ssize_t nrows = PySequence_Fast_GET_SIZE(row_list);
+    Py_ssize_t nq = PySequence_Fast_GET_SIZE(q_list);
+
+    const char *vfp = NULL; size_t vfpn = 0;
+    if (version && version != Py_None) {
+        if (!PyUnicode_Check(version)) {
+            Py_DECREF(row_list); Py_DECREF(q_list);
+            PyErr_SetString(PyExc_TypeError, "version_filter must be str or None");
+            return NULL;
+        }
+        Py_ssize_t vl = 0;
+        vfp = PyUnicode_AsUTF8AndSize(version, &vl);
+        if (!vfp) { Py_DECREF(row_list); Py_DECREF(q_list); return NULL; }
+        vfpn = (size_t)vl;
+    }
+
+    KQuery *qs = (KQuery *)PyMem_Calloc((size_t)(nq ? nq : 1), sizeof(KQuery));
+    Buf qpool = {NULL, 0, 0};
+    if (!qs) { Py_DECREF(row_list); Py_DECREF(q_list); return PyErr_NoMemory(); }
+    /* Pre-pass: one reservation for ALL query slices. Without it, the second
+     * array loaded into qpool reallocs and dangles the first array's
+     * pointers (which silently breaks the fault-class/template gate). */
+    size_t qtotal = 0;
+    int qtotal_err = 0;
+    for (Py_ssize_t i = 0; i < nq && !qtotal_err; i++) {
+        PyObject *q = PySequence_Fast_GET_ITEM(q_list, i);
+        PyObject *qt = PySequence_Fast(q, "query must be a sequence");
+        if (!qt) { qtotal_err = 1; break; }
+        if (PySequence_Fast_GET_SIZE(qt) == 5) {
+            for (int f = 1; f < 5; f++) {
+                PyObject *seq = PySequence_Fast_GET_ITEM(qt, f);
+                Py_ssize_t m = PySequence_Size(seq);
+                if (m < 0) { PyErr_Clear(); continue; }
+                for (Py_ssize_t j = 0; j < m; j++) {
+                    PyObject *item = PySequence_GetItem(seq, j);
+                    if (!item) { PyErr_Clear(); continue; }
+                    Py_ssize_t len = 0;
+                    if (PyUnicode_Check(item) && PyUnicode_AsUTF8AndSize(item, &len) && len > 0)
+                        qtotal += (size_t)len;
+                    Py_DECREF(item);
+                }
+            }
+        }
+        Py_DECREF(qt);
+    }
+    if (qtotal && buf_reserve(&qpool, qtotal) < 0) {
+        PyMem_Free(qs); PyMem_Free(qpool.buf);
+        Py_DECREF(row_list); Py_DECREF(q_list);
+        return NULL;
+    }
+    for (Py_ssize_t i = 0; i < nq; i++) {
+        PyObject *q = PySequence_Fast_GET_ITEM(q_list, i);
+        PyObject *qt = PySequence_Fast(q, "query must be a sequence");
+        if (!qt) goto qfail;
+        if (PySequence_Fast_GET_SIZE(qt) != 5) { Py_DECREF(qt); PyErr_SetString(PyExc_ValueError, "query needs 5 fields"); goto qfail; }
+        PyObject *fp = PySequence_Fast_GET_ITEM(qt, 0);
+        if (PyUnicode_Check(fp)) {
+            Py_ssize_t fl = 0;
+            const char *fu = PyUnicode_AsUTF8AndSize(fp, &fl);
+            if (!fu) { Py_DECREF(qt); goto qfail; }
+            qs[i].fp = fu; qs[i].fpn = (size_t)fl;
+        }
+        int ok = 1;
+        if (load_slice_array(PySequence_Fast_GET_ITEM(qt, 1), &qpool, &qs[i].classes, &qs[i].nclasses)) ok = 0;
+        if (ok && load_slice_array(PySequence_Fast_GET_ITEM(qt, 2), &qpool, &qs[i].subs, &qs[i].nsubs)) ok = 0;
+        if (ok && load_slice_array(PySequence_Fast_GET_ITEM(qt, 3), &qpool, &qs[i].tokens, &qs[i].ntokens)) ok = 0;
+        if (ok && load_slice_array(PySequence_Fast_GET_ITEM(qt, 4), &qpool, &qs[i].templates, &qs[i].ntemplates)) ok = 0;
+        Py_DECREF(qt);
+        if (!ok) goto qfail;
+        qs[i].nclasses = slice_unique_sorted(qs[i].classes, qs[i].nclasses);
+        qs[i].nsubs = slice_unique_sorted(qs[i].subs, qs[i].nsubs);
+        qs[i].ntokens = slice_unique_sorted(qs[i].tokens, qs[i].ntokens);
+        qs[i].ntemplates = slice_unique_sorted(qs[i].templates, qs[i].ntemplates);
+        qs[i].valid = 1;
+    }
+
+    char *mark = (char *)PyMem_Calloc((size_t)(nrows > 0 ? nrows : 1), 1);
+    if (!mark) { PyMem_Free(qpool.buf); PyMem_Free(qs); Py_DECREF(row_list); Py_DECREF(q_list); return PyErr_NoMemory(); }
+
+    Slice rtok[128], rtpl[32];
+    Buf pool = {NULL, 0, 0};
+    for (Py_ssize_t r = 0; r < nrows; r++) {
+        PyObject *row = PySequence_Fast_GET_ITEM(row_list, r);
+        PyObject *rt = PySequence_Fast(row, "row must be a sequence");
+        if (!rt) { PyErr_Clear(); mark[r] = 1; continue; }
+        int none;
+        size_t len;
+        /* versioned rows only match their exact version (same rule as Python) */
+        const char *vutf = tuple_str(rt, c_ver, &len, &none);
+        if (!vutf && !none) { Py_DECREF(rt); mark[r] = 1; continue; }
+        if (vutf && len > 0) {
+            if (!vfp || len != vfpn || memcmp(vutf, vfp, vfpn) != 0) {
+                Py_DECREF(rt);
+                continue;  /* not eligible at all */
+            }
+        }
+        const char *row_fp = tuple_str(rt, c_fp, &len, &none);
+        if (!row_fp && !none) { Py_DECREF(rt); mark[r] = 1; continue; }
+        size_t row_fpn = len;
+        const char *row_class = tuple_str(rt, c_class, &len, &none);
+        if (!row_class && !none) { Py_DECREF(rt); mark[r] = 1; continue; }
+        size_t row_classn = len;
+        const char *row_sub = tuple_str(rt, c_sub, &len, &none);
+        if (!row_sub && !none) { Py_DECREF(rt); mark[r] = 1; continue; }
+        size_t row_subn = len;
+        size_t ntok = 0, ntpl = 0;
+        pool.len = 0;
+        int usable = 1;
+        size_t jtok = 0, jtpl = 0;
+        const char *ju_tok = tuple_str(rt, c_tok, &jtok, &none);
+        int tpl_none = 0;
+        const char *ju_tpl = tuple_str(rt, c_tpl, &jtpl, &tpl_none);
+        if (!ju_tok) {
+            usable = 0;
+        } else if (!ju_tpl && !tpl_none) {
+            usable = 0;
+        } else {
+            /* escaped elements are decoded into pool; reserve enough for both
+             * raw payloads so no realloc can invalidate earlier slices */
+            if ((jtok + jtpl) && buf_reserve(&pool, jtok + jtpl) < 0) {
+                Py_DECREF(rt); mark[r] = 1; continue;
+            }
+            if (parse_str_array(ju_tok, jtok, &pool, rtok, 128, &ntok) < 0) usable = 0;
+            if (usable && ju_tpl && parse_str_array(ju_tpl, jtpl, &pool, rtpl, 32, &ntpl) < 0)
+                usable = 0;
+            /* templates column None -> no stored templates */
+        }
+        Py_DECREF(rt);
+        if (!usable) { mark[r] = 1; continue; }  /* unknown shape: let Python score it */
+        ntok = slice_normalize(rtok, ntok);
+        ntpl = slice_normalize(rtpl, ntpl);
+        Slice cls = { row_class, row_classn }, sub = { row_sub, row_subn };
+        for (Py_ssize_t i = 0; i < nq; i++) {
+            KQuery *q = &qs[i];
+            if (!q->valid) continue;
+            int pass = 0;
+            /* cheap flags first; token intersection only when needed */
+            if (q->fpn && row_fp && row_fpn == q->fpn && memcmp(row_fp, q->fp, q->fpn) == 0)
+                pass = 1;
+            if (!pass && row_class) {
+                for (size_t t = 0; t < q->nclasses; t++)
+                    if (slice_cmp(&q->classes[t], &cls) == 0) { pass = 1; break; }
+            }
+            if (!pass && ntpl) {
+                for (size_t t = 0; t < ntpl && !pass; t++)
+                    for (size_t u = 0; u < q->ntemplates; u++)
+                        if (slice_cmp(&rtpl[t], &q->templates[u]) == 0) { pass = 1; break; }
+            }
+            if (!pass && q->ntokens && ntok) {
+                size_t a = 0, b = 0, inter = 0;
+                while (a < ntok && b < q->ntokens) {
+                    int c = slice_cmp(&rtok[a], &q->tokens[b]);
+                    if (c == 0) { inter++; a++; b++; }
+                    else if (c < 0) a++; else b++;
+                }
+                size_t uni = q->ntokens + ntok - inter;
+                double sim = (inter && uni) ? (double)inter / (double)uni : 0.0;
+                if (sim >= 0.20) pass = 1;
+                else if (sim >= 0.15 && row_sub) {
+                    for (size_t t = 0; t < q->nsubs; t++)
+                        if (slice_cmp(&q->subs[t], &sub) == 0) { pass = 1; break; }
+                }
+            }
+            if (pass) { mark[r] = 1; break; }
+        }
+    }
+
+    PyObject *res = PyList_New(0);
+    if (res) {
+        for (Py_ssize_t r = 0; r < nrows; r++) {
+            if (mark[r]) {
+                PyObject *idx = PyLong_FromSsize_t(r);
+                if (!idx || PyList_Append(res, idx) < 0) { Py_XDECREF(idx); Py_DECREF(res); res = NULL; break; }
+                Py_DECREF(idx);
+            }
+        }
+    }
+    PyMem_Free(mark);
+    PyMem_Free(pool.buf);
+    for (Py_ssize_t i = 0; i < nq; i++) {
+        PyMem_Free(qs[i].classes); PyMem_Free(qs[i].subs);
+        PyMem_Free(qs[i].tokens); PyMem_Free(qs[i].templates);
+    }
+    PyMem_Free(qs);
+    PyMem_Free(qpool.buf);
+    Py_DECREF(row_list);
+    Py_DECREF(q_list);
+    return res;
+qfail:
+    for (Py_ssize_t i = 0; i < nq; i++) {
+        PyMem_Free(qs[i].classes); PyMem_Free(qs[i].subs);
+        PyMem_Free(qs[i].tokens); PyMem_Free(qs[i].templates);
+    }
+    PyMem_Free(qs);
+    PyMem_Free(qpool.buf);
+    Py_DECREF(row_list);
+    Py_DECREF(q_list);
+    return NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* Triage prefilter: for each signature a list of required literals;  */
+/* a line can only match a signature if it (case-insensitively)       */
+/* contains one of them. Conservative superset gate: the Python regex */
+/* still makes the final call. None = non-ASCII line, caller falls    */
+/* back to the full regex set.                                        */
+/* ------------------------------------------------------------------ */
+
+typedef struct { char *lit; size_t len; Py_ssize_t sig; } TLiteral;
+typedef struct { char *lit; size_t len; } GLiteral;
+
+static TLiteral *t_lits = NULL;
+static size_t t_count = 0;
+static Py_ssize_t t_sig_count = 0;
+static char *t_sig_seen = NULL;  /* sigs that have literals registered */
+static GLiteral *g_lits = NULL;
+static size_t g_count = 0;
+static char *t_scratch = NULL;
+static size_t t_scratch_cap = 0;
+
+static int ascii_find(const char *hay, size_t hn, const char *needle, size_t nn) {
+    if (nn == 0 || nn > hn) return 0;
+    char first = needle[0];
+    for (size_t i = 0; i + nn <= hn; ) {
+        const char *p = (const char *)memchr(hay + i, first, hn - i - nn + 1);
+        if (!p) return 0;
+        if (memcmp(p, needle, nn) == 0) return 1;
+        i = (size_t)(p - hay) + 1;
+    }
+    return 0;
+}
+
+static PyObject *fast_triage_prepare(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *entries, *generic;
+    if (!PyArg_ParseTuple(args, "OO", &entries, &generic)) return NULL;
+    /* free previous */
+    for (size_t i = 0; i < t_count; i++) PyMem_Free(t_lits[i].lit);
+    PyMem_Free(t_lits); t_lits = NULL; t_count = 0; t_sig_count = 0;
+    for (size_t i = 0; i < g_count; i++) PyMem_Free(g_lits[i].lit);
+    PyMem_Free(g_lits); g_lits = NULL; g_count = 0;
+
+    Py_ssize_t m = PySequence_Size(entries);
+    if (m < 0) return NULL;
+    for (Py_ssize_t i = 0; i < m; i++) {
+        PyObject *e = PySequence_GetItem(entries, i);
+        if (!e) return NULL;
+        PyObject *et = PySequence_Fast(e, "entry must be (sig, literals)");
+        Py_DECREF(e);
+        if (!et) return NULL;
+        if (PySequence_Fast_GET_SIZE(et) != 2) { Py_DECREF(et); PyErr_SetString(PyExc_ValueError, "entry needs 2 fields"); return NULL; }
+        Py_ssize_t sig = PyLong_AsSsize_t(PySequence_Fast_GET_ITEM(et, 0));
+        if (sig < 0 && PyErr_Occurred()) { Py_DECREF(et); return NULL; }
+        if (sig + 1 > t_sig_count) t_sig_count = sig + 1;
+        PyObject *lits = PySequence_Fast_GET_ITEM(et, 1);
+        PyObject *lt = PySequence_Fast(lits, "literals must be a sequence");
+        if (!lt) { Py_DECREF(et); return NULL; }
+        Py_ssize_t k = PySequence_Fast_GET_SIZE(lt);
+        for (Py_ssize_t j = 0; j < k; j++) {
+            PyObject *lo = PySequence_Fast_GET_ITEM(lt, j);
+            if (!PyUnicode_Check(lo)) { Py_DECREF(lt); Py_DECREF(et); PyErr_SetString(PyExc_TypeError, "literal must be str"); return NULL; }
+            Py_ssize_t ll = 0;
+            const char *lu = PyUnicode_AsUTF8AndSize(lo, &ll);
+            if (!lu) { Py_DECREF(lt); Py_DECREF(et); return NULL; }
+            if (ll == 0) continue;
+            char *dup = (char *)PyMem_Malloc((size_t)ll);
+            if (!dup) { Py_DECREF(lt); Py_DECREF(et); return PyErr_NoMemory(); }
+            memcpy(dup, lu, (size_t)ll);
+            for (size_t z = 0; z < (size_t)ll; z++) {
+                unsigned char c = (unsigned char)dup[z];
+                if (c >= 'A' && c <= 'Z') dup[z] = (char)(c + 32);
+            }
+            TLiteral *nl = (TLiteral *)PyMem_Realloc(t_lits, (t_count + 1) * sizeof(TLiteral));
+            if (!nl) { PyMem_Free(dup); Py_DECREF(lt); Py_DECREF(et); return PyErr_NoMemory(); }
+            t_lits = nl;
+            t_lits[t_count++] = (TLiteral){ dup, (size_t)ll, sig };
+        }
+        Py_DECREF(lt);
+        Py_DECREF(et);
+    }
+    Py_ssize_t gm = PySequence_Size(generic);
+    if (gm < 0) return NULL;
+    for (Py_ssize_t j = 0; j < gm; j++) {
+        PyObject *lo = PySequence_GetItem(generic, j);
+        if (!lo) return NULL;
+        if (!PyUnicode_Check(lo)) { Py_DECREF(lo); PyErr_SetString(PyExc_TypeError, "literal must be str"); return NULL; }
+        Py_ssize_t ll = 0;
+        const char *lu = PyUnicode_AsUTF8AndSize(lo, &ll);
+        Py_DECREF(lo);
+        if (!lu) return NULL;
+        if (ll == 0) continue;
+        char *dup = (char *)PyMem_Malloc((size_t)ll);
+        if (!dup) return PyErr_NoMemory();
+        memcpy(dup, lu, (size_t)ll);
+        for (size_t z = 0; z < (size_t)ll; z++) {
+            unsigned char c = (unsigned char)dup[z];
+            if (c >= 'A' && c <= 'Z') dup[z] = (char)(c + 32);
+        }
+        GLiteral *nl = (GLiteral *)PyMem_Realloc(g_lits, (g_count + 1) * sizeof(GLiteral));
+        if (!nl) { PyMem_Free(dup); return PyErr_NoMemory(); }
+        g_lits = nl;
+        g_lits[g_count++] = (GLiteral){ dup, (size_t)ll };
+    }
+    /* max sig index for the per-call mark buffer */
+    for (size_t i = 0; i < t_count; i++)
+        if (t_lits[i].sig + 1 > t_sig_count) t_sig_count = t_lits[i].sig + 1;
+    PyMem_Free(t_sig_seen);
+    t_sig_seen = (char *)PyMem_Calloc((size_t)(t_sig_count > 0 ? t_sig_count : 1), 1);
+    if (!t_sig_seen) return PyErr_NoMemory();
+    for (size_t i = 0; i < t_count; i++) t_sig_seen[t_lits[i].sig] = 1;
+    Py_RETURN_NONE;
+}
+
+static PyObject *fast_triage_scan(PyObject *self, PyObject *arg) {
+    (void)self;
+    if (t_count == 0) Py_RETURN_NONE;  /* prepare never ran: full regex path */
+    if (!PyUnicode_Check(arg)) Py_RETURN_NONE;
+    Py_ssize_t slen = 0;
+    const char *raw = PyUnicode_AsUTF8AndSize(arg, &slen);
+    if (!raw) return NULL;
+    size_t n = (size_t)slen;
+    for (size_t i = 0; i < n; i++) {
+        if ((unsigned char)raw[i] >= 128) Py_RETURN_NONE;  /* unicode: full regex path */
+    }
+    if (n + 1 > t_scratch_cap) {
+        size_t cap = t_scratch_cap ? t_scratch_cap : 256;
+        while (cap < n + 1) cap *= 2;
+        char *p = (char *)PyMem_Realloc(t_scratch, cap);
+        if (!p) return PyErr_NoMemory();
+        t_scratch = p; t_scratch_cap = cap;
+    }
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)raw[i];
+        t_scratch[i] = (char)((c >= 'A' && c <= 'Z') ? c + 32 : c);
+    }
+
+    char hit[256];
+    if (t_sig_count > (Py_ssize_t)sizeof(hit)) {
+        PyErr_SetString(PyExc_RuntimeError, "too many triage signatures");
+        return NULL;
+    }
+    /* signatures without registered literals are always candidates */
+    for (Py_ssize_t s = 0; s < t_sig_count; s++)
+        hit[s] = (t_sig_seen && !t_sig_seen[s]) ? 1 : 0;
+    for (size_t i = 0; i < t_count; i++) {
+        if (!hit[t_lits[i].sig] && ascii_find(t_scratch, n, t_lits[i].lit, t_lits[i].len))
+            hit[t_lits[i].sig] = 1;
+    }
+    PyObject *tup = PyTuple_New(t_sig_count);
+    if (!tup) return NULL;
+    Py_ssize_t k = 0;
+    for (Py_ssize_t s = 0; s < t_sig_count; s++) {
+        if (hit[s]) {
+            PyObject *idx = PyLong_FromSsize_t(s);
+            if (!idx || PyTuple_SetItem(tup, k++, idx) < 0) { Py_XDECREF(idx); Py_DECREF(tup); return NULL; }
+        }
+    }
+    if (k < t_sig_count && _PyTuple_Resize(&tup, k) < 0) return NULL;
+    long generic = 0;
+    for (size_t i = 0; i < g_count; i++) {
+        if (ascii_find(t_scratch, n, g_lits[i].lit, g_lits[i].len)) { generic = 1; break; }
+    }
+    return Py_BuildValue("Nl", tup, generic);
+}
+
 static PyMethodDef FastMethods[] = {
     {"normalize_template", fast_normalize_template, METH_O,
      "Normalize a kernel log line into its message template (ASCII; None = fallback)."},
     {"normalize_log_line", fast_normalize_log_line, METH_O,
      "Normalize a log line for evidence matching (ASCII; None = fallback)."},
+    {"kb_gate", fast_kb_gate, METH_VARARGS,
+     "search_multi scan gate: candidate row indices that could pass the cheap-similarity gate."},
+    {"triage_prepare", fast_triage_prepare, METH_VARARGS,
+     "Register triage signature required-literals and generic-level literals."},
+    {"triage_scan", fast_triage_scan, METH_O,
+     "Triage prefilter: (candidate signature indices, generic-level hit); None for non-ASCII."},
     {NULL, NULL, 0, NULL}
 };
 

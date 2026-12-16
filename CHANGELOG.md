@@ -143,9 +143,21 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   fallback when unavailable) implementing `normalize_template` and
   `normalize_log_line`. Measured 4x faster (31.7ms -> 7.7ms for 2000 lines) with
   exact parity on 2172 real log lines; non-ASCII input falls back to Python.
-  Next measured hotspots for C: known-issue row scoring (~0.22-0.34s per
-  diagnosis, dominated by parsing JSON arrays of 32k rows), triage signature
-  scanning (~0.18s/2000 lines), fingerprint/tokenization.
+
+- **C accelerator step 2: known-issue recall scan + triage prefilter.**
+  `search_multi` now fetches only the 7 cheap gate columns as bytes
+  (zero-copy in C), `_fast.kb_gate` decides in one pass which rows could pass
+  the cheap-similarity gate (fingerprint / template / class / token overlap),
+  and the full record + blobs are re-fetched only for those candidates
+  (~200 of 32k rows). Measured 312ms -> 89ms per recall on the real 32,342-row
+  store. `triage.match_names` gained a required-literal prefilter
+  (`_SIG_LITERALS`, scanned in C with one pass per line, regex run only on
+  candidate signatures; non-ASCII falls back to the full regex set):
+  176ms -> 10ms for a 2003-line log (~18x). Parity is enforced by tests: the
+  gated pass equals the ungated 36-regex pass on every line of every eval
+  fixture, and adversarial store rows (escaped quotes, `\u` escapes, numeric
+  array elements, empty/NULL columns, versioned docs, unicode) score
+  identically with the gate on and off; the gate may only over-select.
 
 - **Kernel git history as known-issue knowledge.** `dmesg-agent learn
   --git-history PATH` distills recent fix commits (`Fixes:` or
