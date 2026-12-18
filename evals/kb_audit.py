@@ -70,9 +70,16 @@ def audit(store: KnownIssueStore, cases_dir: Path) -> dict:
         matches = store.search_multi(queries, limit=10) if queries else []
         useful = [m for m in matches if _useful(m, want)]
         exact = [m for m in matches if "template" in str(m.get("match", ""))]
+        # strong = an unambiguous same-failure signal (template / fingerprint /
+        # real token overlap); class-only matches are the precision problem the
+        # gate is meant to cut, so keep them out of this count.
+        strong = [m for m in matches
+                  if "template" in str(m.get("match", ""))
+                  or "fingerprint" in str(m.get("match", ""))
+                  or float(m.get("similarity") or 0.0) >= 0.20]
         rows.append({
             "case": case.name, "matches": len(matches), "useful": len(useful),
-            "template_hits": len(exact),
+            "template_hits": len(exact), "strong": len(strong),
             "top": (matches[0]["title"][:70] if matches else "")})
     n = len(rows) or 1
     return {
@@ -80,8 +87,11 @@ def audit(store: KnownIssueStore, cases_dir: Path) -> dict:
         "with_any_match": sum(1 for r in rows if r["matches"]),
         "with_useful_match": sum(1 for r in rows if r["useful"]),
         "with_template_hit": sum(1 for r in rows if r["template_hits"]),
+        "with_strong_match": sum(1 for r in rows if r["strong"]),
         "useful_recall_rate": round(
             sum(1 for r in rows if r["useful"]) / n, 3),
+        "strong_recall_rate": round(
+            sum(1 for r in rows if r["strong"]) / n, 3),
         "rows": rows,
     }
 
@@ -103,11 +113,13 @@ def main() -> int:
     print(f"store: {args.db}")
     print(f"cases: {report['cases']}  any match: {report['with_any_match']}  "
           f"useful (on-topic + actionable): {report['with_useful_match']}  "
+          f"strong (tmpl/fp/sim>=0.20): {report['with_strong_match']}  "
           f"template hits: {report['with_template_hit']}  "
-          f"useful_recall_rate: {report['useful_recall_rate']}")
+          f"useful_recall_rate: {report['useful_recall_rate']}  "
+          f"strong_recall_rate: {report['strong_recall_rate']}")
     for r in report["rows"]:
         print(f"  {r['case']:24s} matches={r['matches']:2d} useful={r['useful']:2d} "
-              f"tmpl={r['template_hits']:2d}  {r['top']}")
+              f"strong={r['strong']:2d} tmpl={r['template_hits']:2d}  {r['top']}")
     return 0
 
 

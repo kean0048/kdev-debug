@@ -605,11 +605,22 @@ class KnownIssueStore:
                 tsim, template_hit = template_similarity(q_templates, row_templates)
                 same_class = fault_class in q_classes
                 same_sub = subsystem in q_subs
-                # A bare subsystem overlap is too weak, but with some token
-                # overlap it is still a plausible lead. An exact message
-                # template is the strongest same-failure signal there is.
-                if not (exact or template_hit or same_class or sim >= 0.20
-                        or (same_sub and sim >= 0.15)):
+                # Recall gate, calibrated by the live A/B (2026-12-18: KB on
+                # regressed eval cases; the result dumps named the junk):
+                #  * real token overlap (sim >= 0.20) admits on its own;
+                #  * every structural signal — exact fingerprint, majority
+                #    template overlap (tsim >= 0.5), subsystem, fault class —
+                #    needs token corroboration (sim >= 0.15): fingerprints
+                #    degrade to bare signatures without dev/codes (OOM/EDAC
+                #    collisions), and template masking over-collapses
+                #    "possible deadlock in <fn>" boilerplate (the <fn> is
+                #    masked away, tsim 0.5 between unrelated deadlocks);
+                #  * nothing admits on structure alone.
+                # All signals still contribute to the score. (Keep in sync
+                # with _fast.c kb_gate; parity tests enforce it.)
+                if not (sim >= 0.20
+                        or ((exact or (template_hit and tsim >= 0.5)
+                             or same_class or same_sub) and sim >= 0.15)):
                     continue
                 if fix is None:
                     fix = json.loads(fix_json)

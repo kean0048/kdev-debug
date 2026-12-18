@@ -652,20 +652,13 @@ static PyObject *fast_kb_gate(PyObject *self, PyObject *args) {
         for (Py_ssize_t i = 0; i < nq; i++) {
             KQuery *q = &qs[i];
             if (!q->valid) continue;
+            /* Gate mirrors search_multi (A/B-calibrated): sim >= 0.20 admits
+             * alone; every structural signal (exact fingerprint, tsim >= 0.5
+             * template overlap, class, subsystem) needs sim >= 0.15; nothing
+             * admits on structure alone. */
             int pass = 0;
-            /* cheap flags first; token intersection only when needed */
-            if (q->fpn && row_fp && row_fpn == q->fpn && memcmp(row_fp, q->fp, q->fpn) == 0)
-                pass = 1;
-            if (!pass && row_class) {
-                for (size_t t = 0; t < q->nclasses; t++)
-                    if (slice_cmp(&q->classes[t], &cls) == 0) { pass = 1; break; }
-            }
-            if (!pass && ntpl) {
-                for (size_t t = 0; t < ntpl && !pass; t++)
-                    for (size_t u = 0; u < q->ntemplates; u++)
-                        if (slice_cmp(&rtpl[t], &q->templates[u]) == 0) { pass = 1; break; }
-            }
-            if (!pass && q->ntokens && ntok) {
+            double sim = 0.0;
+            if (q->ntokens && ntok) {
                 size_t a = 0, b = 0, inter = 0;
                 while (a < ntok && b < q->ntokens) {
                     int c = slice_cmp(&rtok[a], &q->tokens[b]);
@@ -673,12 +666,28 @@ static PyObject *fast_kb_gate(PyObject *self, PyObject *args) {
                     else if (c < 0) a++; else b++;
                 }
                 size_t uni = q->ntokens + ntok - inter;
-                double sim = (inter && uni) ? (double)inter / (double)uni : 0.0;
-                if (sim >= 0.20) pass = 1;
-                else if (sim >= 0.15 && row_sub) {
+                sim = (inter && uni) ? (double)inter / (double)uni : 0.0;
+            }
+            if (sim >= 0.20) {
+                pass = 1;
+            } else if (sim >= 0.15) {
+                if (q->fpn && row_fp && row_fpn == q->fpn
+                        && memcmp(row_fp, q->fp, q->fpn) == 0)
+                    pass = 1;
+                if (!pass && ntpl && q->ntemplates) {
+                    size_t shared = 0;
+                    for (size_t t = 0; t < ntpl; t++)
+                        for (size_t u = 0; u < q->ntemplates; u++)
+                            if (slice_cmp(&rtpl[t], &q->templates[u]) == 0) { shared++; break; }
+                    size_t mn = ntpl < q->ntemplates ? ntpl : q->ntemplates;
+                    if (shared && (double)shared / (double)mn >= 0.5) pass = 1;
+                }
+                if (!pass && row_class)
+                    for (size_t t = 0; t < q->nclasses; t++)
+                        if (slice_cmp(&q->classes[t], &cls) == 0) { pass = 1; break; }
+                if (!pass && row_sub)
                     for (size_t t = 0; t < q->nsubs; t++)
                         if (slice_cmp(&q->subs[t], &sub) == 0) { pass = 1; break; }
-                }
             }
             if (pass) { mark[r] = 1; break; }
         }

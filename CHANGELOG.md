@@ -135,6 +135,26 @@ All notable changes to dmesg-agent. Versioning follows the single source in
   `--host-id`.
 - A `firmware-load` fact no longer keeps the sentence's trailing comma in the
   captured topology path.
+- **Known-issue recall gate, calibrated by a live A/B (KB on/off, 31 cases x
+  3 repeats, same endpoint).** The first tightening dropped the bare
+  fault-class admission (class-only matches were rejected by the model every
+  live run). The A/B then measured KB as a NET REGRESSION (-4 cases) and the
+  result dumps named the two keys still admitting junk: an exact fingerprint
+  degrades to the bare signature whenever a record has no device/codes core
+  (every OOM/EDAC record collides with every other), and shared/min template
+  similarity admitted rows sharing 1 of 3 templates (the "possible deadlock
+  in ..." boilerplate crowd — template masking hides function names, so
+  unrelated deadlocks share a template and even a tsim-0.5 row with 0.04 token
+  overlap biased the lockdep case's severity). Final gate: token similarity
+  >= 0.20 admits alone; every structural signal (exact fingerprint, template
+  tsim >= 0.5, class, subsystem) requires corroboration (sim >= 0.15);
+  nothing admits on structure alone. Offline
+  effect: the four regressed fixture cases now inject 0-2 records (all
+  on-topic) instead of 7-10, and the one record the model *applied* in every
+  run of the ON arm (ext4 journal abort, a genuine lore user report with
+  verbatim dmesg) is still recalled. `evals/kb_audit.py` gained
+  `strong_recall_rate`; honest recall on synthetic fixtures is now low
+  (~0.2) — the store's matching value concentrates on real user reports.
 
 ### Added
 

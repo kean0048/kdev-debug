@@ -575,7 +575,14 @@ def test_search_ranks_exact_fingerprint_before_same_class(tmp_path):
     assert "same fault class" in hits[1]["match"]
 
 
-def test_search_similarity_outranks_class_only(tmp_path):
+def test_search_rejects_class_only_matches(tmp_path):
+    """Recall gate: a bare fault-class overlap must not admit a row.
+
+    Measured on live runs, class-only matches (a btrfs patch injected into an
+    EXT4 failure) are rejected by the model every time while diluting the
+    prompt, so they are dropped before scoring. Strong signals (template /
+    fingerprint / token overlap) still rank normally.
+    """
     store = KnownIssueStore(tmp_path / "ki.db")
     class_only = Classification(
         subsystems=["firmware"], fault_classes=["firmware"],
@@ -593,25 +600,75 @@ def test_search_similarity_outranks_class_only(tmp_path):
     hits = store.search(fault_classes=["firmware"], subsystems=["firmware"],
                         tokens=["iwlwifi", "firmware", "ucode", "missing"],
                         limit=5)
-    assert [hit["id"] for hit in hits] == [2, 1]
+    assert [hit["id"] for hit in hits] == [2]
     assert hits[0]["similarity"] == 1.0
+
+
+def test_search_gate_fingerprint_needs_token_support(tmp_path):
+    """Exact fingerprint alone must not admit a row (A/B 2026-12-18).
+
+    Without device/codes core, the fingerprint degrades to the bare
+    signature, so every OOM/EDAC-style record collides with every other.
+    Token corroboration (sim >= 0.15) is required to trust it.
+    """
+    store = KnownIssueStore(tmp_path / "ki.db")
+    xfstests = Classification(
+        subsystems=["memory"], fault_classes=["oom"],
+        subsystem="memory", fault_class="oom", fingerprint="fp-oom",
+        core={}, tokens=["tmpfs", "xfstests", "generic"], has_log=True)
+    store.upsert(source="lore", source_id="x", url="u", title="xfstests oom",
+                 classification=xfstests)
+    # same fingerprint, zero token corroboration: not injected
+    assert store.search(fingerprint="fp-oom", tokens=["killed", "process",
+                                                      "chrome"]) == []
+    # token corroboration present: injected (sim = 1/6 = 0.167 >= 0.15)
+    hits = store.search(fingerprint="fp-oom",
+                        tokens=["killed", "process", "chrome", "tmpfs"])
+    assert [h["id"] for h in hits] == [1]
+
+
+def test_search_gate_template_needs_majority_overlap(tmp_path):
+    """Template overlap admits only at tsim >= 0.5 (shared/min)."""
+    store = KnownIssueStore(tmp_path / "ki.db")
+    row = Classification(
+        subsystems=["storage"], fault_classes=["lockdep"],
+        subsystem="storage", fault_class="lockdep", fingerprint="fp-t",
+        core={}, tokens=["alpha", "beta", "gamma"], has_log=True,
+        templates=["T1", "T2", "T3"])
+    store.upsert(source="lore", source_id="t", url="u", title="tpl row",
+                 classification=row)
+    # structural signals need token corroboration (sim 0.167 >= 0.15):
+    # shared 1 of min(3, 3) = 0.33 template overlap is too weak -> rejected
+    assert store.search(tokens=["alpha", "q2", "q3", "q4"],
+                        templates=["T1", "Q4", "Q5"]) == []
+    # shared 1 of min(2, 3) = 0.5 with token corroboration -> admitted
+    hits = store.search(tokens=["alpha", "q2", "q3", "q4"], templates=["T1", "Q4"])
+    assert [h["id"] for h in hits] == [1]
+    # majority template overlap alone, zero token corroboration -> rejected
+    # (the A/B lockdep case: masked "possible deadlock in <fn>" boilerplate)
+    assert store.search(tokens=["q1", "q2", "q3", "q4"],
+                        templates=["T1", "Q4"]) == []
 
 
 def test_search_weights_are_configurable(tmp_path):
     store = KnownIssueStore(tmp_path / "ki.db")
-    class_only = Classification(
-        subsystems=["firmware"], fault_classes=["firmware"],
-        subsystem="firmware", fault_class="firmware", fingerprint="fp-a",
-        core={}, tokens=["alpha", "beta"], has_log=True)
+    class_lead = Classification(  # passes the gate via token overlap only
+        subsystems=["misc"], fault_classes=["firmware"],
+        subsystem="misc", fault_class="firmware", fingerprint="fp-a",
+        core={}, tokens=["firmware", "alpha", "beta"], has_log=True)
     similar = Classification(
         subsystems=["firmware"], fault_classes=["unclassified"],
         subsystem="firmware", fault_class="unclassified", fingerprint="fp-b",
         core={}, tokens=["iwlwifi", "firmware", "ucode", "missing"],
         has_log=True)
-    store.upsert(source="lore", source_id="a", url="u1", title="class only",
-                 classification=class_only)
+    store.upsert(source="lore", source_id="a", url="u1", title="class lead",
+                 classification=class_lead)
     store.upsert(source="lore", source_id="b", url="u2", title="similar",
                  classification=similar)
+    hits = store.search(fault_classes=["firmware"], subsystems=["firmware"],
+                        tokens=["iwlwifi", "firmware", "ucode", "missing"],
+                        limit=5)
+    assert [hit["id"] for hit in hits] == [2, 1]
     hits = store.search(fault_classes=["firmware"], subsystems=["firmware"],
                         tokens=["iwlwifi", "firmware", "ucode", "missing"],
                         weights={"same_fault_class": 5.0}, limit=5)
@@ -743,8 +800,11 @@ def test_search_single_scan_multi_block_tags(tmp_path):
     by_id = {h["id"]: h for h in hits}
     assert {h["block"] for h in hits} == {"L1-2", "L9-9"}
     assert by_id[1]["block"] == "L1-2" and by_id[2]["block"] == "L9-9"
-    # plain search() still returns results (wrapper path)
-    assert store.search(fault_classes=["oom"], subsystems=["memory"])
+    # plain search() still returns results (wrapper path); the recall gate
+    # requires a real signal (tokens), a bare class/subsystem query returns []
+    assert store.search(fault_classes=["oom"], subsystems=["memory"],
+                        tokens=oom.tokens)
+    assert store.search(fault_classes=["oom"], subsystems=["memory"]) == []
 
 
 def test_batch_and_exists(tmp_path):
