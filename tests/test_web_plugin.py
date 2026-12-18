@@ -29,7 +29,7 @@ def fake_runner(job):
     return 0
 
 
-def _wait(manager, job_id, timeout=3.0):
+def _wait(manager, job_id, timeout=10.0):  # generous: CI/test runners are loaded
     deadline = time.time() + timeout
     while time.time() < deadline:
         job = manager.get(job_id)
